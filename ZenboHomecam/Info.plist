@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>zh-Hans</string>
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
+	<!--
+	  ATS 例外：假云端是局域网里的自签 HTTPS（Node 443），主机可能是 IP（默认 192.168.1.240）
+	  或 rbapi / rbrtcapi 这类域名，没法事先写死 NSExceptionDomains。
+	  NSAllowsArbitraryLoads 让系统允许这条连接进入 URLSession。
+	  它不会自动信任证书。证书由设置里的「信任自签证书」决定：
+	    开 = URLSession 接受 serverTrust（对齐安卓补丁版信任用户 CA 的思路）
+	    关 = 走系统信任，需要把假云端 CA 装进 iPhone 并打开完全信任
+	  NSAllowsLocalNetworking 同时允许局域网地址。
+	-->
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsArbitraryLoads</key>
+		<true/>
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+	</dict>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>连接局域网里的 Zenbo 假云端，用来登录并发起看家通话信令。</string>
+	<key>UILaunchScreen</key>
+	<dict>
+		<key>UIColorName</key>
+		<string>LaunchBackground</string>
+	</dict>
+	<key>UIRequiresFullScreen</key>
+	<false/>
+	<key>UISupportedInterfaceOrientations</key>
+	<array>
+		<string>UIInterfaceOrientationPortrait</string>
+	</array>
+	<key>UISupportedInterfaceOrientations~ipad</key>
+	<array>
+		<string>UIInterfaceOrientationPortrait</string>
+		<string>UIInterfaceOrientationPortraitUpsideDown</string>
+		<string>UIInterfaceOrientationLandscapeLeft</string>
+		<string>UIInterfaceOrientationLandscapeRight</string>
+	</array>
+</dict>
+</plist>
