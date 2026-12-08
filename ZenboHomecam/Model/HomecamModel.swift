@@ -21,6 +21,11 @@ enum LinkPhase: Equatable {
         case .failed: return "失败"
         }
     }
+
+    var isFailed: Bool {
+        if case .failed = self { return true }
+        return false
+    }
 }
 
 @MainActor
@@ -96,7 +101,7 @@ final class HomecamModel: ObservableObject {
     }
 
     func connect() {
-        guard phase == .idle || phase == .failed else { return }
+        guard phase == .idle || phase.isFailed else { return }
         connectTask?.cancel()
         let generation = UUID()
         connectGeneration = generation
@@ -148,7 +153,7 @@ final class HomecamModel: ObservableObject {
         sendHangup()
         currentRoom = nil
         UIApplication.shared.isIdleTimerDisabled = false
-        if phase != .idle && phase != .failed(failureMessage ?? "") {
+        if phase != .idle && !phase.isFailed {
             phase = client == nil ? .idle : .authenticated
         }
         signalNote = "已挂断"
