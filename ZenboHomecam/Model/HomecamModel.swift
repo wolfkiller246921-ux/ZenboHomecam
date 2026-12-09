@@ -41,6 +41,7 @@ final class HomecamModel: ObservableObject {
     @Published var remoteVideoTrack: RTCVideoTrack?
     @Published var dataChannelReady = false
     @Published var fastMove = false
+    @Published var speakerOn = false
 
     private var client: EngineIO3Client?
     private var mediaSession: HomecamMediaSession?
@@ -173,6 +174,7 @@ final class HomecamModel: ObservableObject {
         sendHangup()
         closeMedia()
         currentRoom = nil
+        speakerOn = false
         UIApplication.shared.isIdleTimerDisabled = false
         if phase != .idle && !phase.isFailed {
             phase = client == nil ? .idle : .authenticated
@@ -193,6 +195,11 @@ final class HomecamModel: ObservableObject {
         mediaSession?.sendCommand(DataChannelCommands.wrapped(key, velocity: velocity))
     }
 
+    /// Joystick drive: the stick decides the speed by how far it is pushed.
+    func drive(_ key: String, slow: DataChannelCommands.Velocity, fast: DataChannelCommands.Velocity, fastMode: Bool) {
+        mediaSession?.sendCommand(DataChannelCommands.wrapped(key, velocity: fastMode ? fast : slow))
+    }
+
     func releaseMove() {
         mediaSession?.sendCommand(DataChannelCommands.plain(DataChannelCommands.Body.stop))
     }
@@ -207,6 +214,26 @@ final class HomecamModel: ObservableObject {
 
     func toggleFastMove() {
         fastMove.toggle()
+    }
+
+    /// Starts muted, like the official app. The speaker button opens it.
+    func toggleSpeaker() {
+        speakerOn.toggle()
+        mediaSession?.setSpeaker(speakerOn)
+        log("喇叭 \(speakerOn ? "开" : "关")", .info)
+    }
+
+    /// The two pills in the official top bar re-dial with the other call type.
+    func switchCallStyle(to style: CallStyle) {
+        guard settings.callStyle != style else { return }
+        settings.callStyle = style
+        settings.save()
+        log("切换到\(style.title)，重新拨号", .info)
+        hangup()
+        Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 1_200_000_000)
+            self?.startCall()
+        }
     }
 
     func noteBackground() {

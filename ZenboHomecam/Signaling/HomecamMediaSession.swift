@@ -31,6 +31,7 @@ final class HomecamMediaSession: NSObject {
     private var localChannel: RTCDataChannel?
     private var remoteChannel: RTCDataChannel?
     private var videoTrack: RTCVideoTrack?
+    private var remoteAudioTrack: RTCAudioTrack?
     private var localStream: RTCMediaStream?
     private var started = false
     private var localOfferSet = false
@@ -90,6 +91,8 @@ final class HomecamMediaSession: NSObject {
             self.midByIndex.removeAll()
             self.localStream = nil
             self.videoTrack = nil
+            self.remoteAudioTrack = nil
+            self.speakerOn = false
             self.localChannel?.delegate = nil
             self.remoteChannel?.delegate = nil
             self.localChannel?.close()
@@ -535,6 +538,27 @@ final class HomecamMediaSession: NSObject {
         }
     }
 
+    /// The official app starts muted and only opens the speaker when asked.
+    func setSpeaker(_ on: Bool) {
+        onMain { [weak self] in
+            guard let self else { return }
+            self.speakerOn = on
+            self.remoteAudioTrack?.isEnabled = on
+            if let track = self.remoteAudioTrack {
+                self.onLog?("喇叭 \(on ? "开" : "关")（远端音频轨）")
+            } else {
+                self.onLog?("喇叭 \(on ? "开" : "关")：还没接到远端音频轨")
+            }
+        }
+    }
+
+    private func attach(audio track: RTCAudioTrack?) {
+        remoteAudioTrack = track
+        track?.isEnabled = speakerOn
+    }
+
+    var speakerOn = false
+
     private func onMain(_ work: @escaping () -> Void) {
         if Thread.isMainThread {
             work()
@@ -549,6 +573,7 @@ extension HomecamMediaSession: RTCPeerConnectionDelegate {
 
     func peerConnection(_ peerConnection: RTCPeerConnection, didAdd stream: RTCMediaStream) {
         onMain { [weak self] in
+            self?.attach(audio: stream.audioTracks.first)
             self?.attach(video: stream.videoTracks.first)
         }
     }
@@ -603,6 +628,8 @@ extension HomecamMediaSession: RTCPeerConnectionDelegate {
         onMain { [weak self] in
             if let track = rtpReceiver.track as? RTCVideoTrack {
                 self?.attach(video: track)
+            } else if let track = rtpReceiver.track as? RTCAudioTrack {
+                self?.attach(audio: track)
             } else if let track = streams.first?.videoTracks.first {
                 self?.attach(video: track)
             }

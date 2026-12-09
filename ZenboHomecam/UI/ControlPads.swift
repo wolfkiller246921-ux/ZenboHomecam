@@ -2,12 +2,13 @@ import SwiftUI
 import WebRTC
 
 /// Official Zenbo Master remote-control layout, copied from the 2.1.18 assets:
-/// black screen, round move pad on the left, round head pad on the right,
-/// action bar along the bottom. Geometry follows the 2405x1013 control screen:
-/// pads are 312/2405 of the width, the bottom bar is 157/1013 of the height.
+/// black screen, round move stick on the left, round head stick on the right,
+/// action bar along the bottom. Geometry follows the 2405x1013 control screen.
 struct CallScreen: View {
     @EnvironmentObject private var model: HomecamModel
     @State private var showLog = false
+    @State private var moveKey: String?
+    @State private var headKey: String?
 
     private let accent = Color(red: 0 / 255, green: 165 / 255, blue: 248 / 255)
 
@@ -36,9 +37,9 @@ struct CallScreen: View {
                     topBar
                     Spacer(minLength: 0)
                     HStack(alignment: .center, spacing: 0) {
-                        movePad(size: pad)
+                        moveStick(size: pad)
                         Spacer(minLength: 0)
-                        headPad(size: pad)
+                        headStick(size: pad)
                     }
                     .padding(.horizontal, geo.size.width * 0.03)
                     Spacer(minLength: 0)
@@ -49,7 +50,11 @@ struct CallScreen: View {
         }
         .background(Color.black)
         .onAppear { Orientation.lock(.landscape) }
-        .onDisappear { Orientation.lock(.allButUpsideDown) }
+        .onDisappear {
+            Orientation.lock(.allButUpsideDown)
+            model.releaseMove()
+            model.releaseHead()
+        }
         .sheet(isPresented: $showLog) {
             NavigationStack {
                 LogPane(lines: model.logs)
@@ -79,8 +84,18 @@ struct CallScreen: View {
             }
             Spacer(minLength: 0)
             HStack(spacing: 8) {
-                pill("远程遥控", icon: "dot.radiowaves.left.and.right", active: true)
-                pill("双向视频", icon: "video", active: false)
+                Button {
+                    model.switchCallStyle(to: .homeCamera)
+                } label: {
+                    pill("远程遥控", icon: "dot.radiowaves.left.and.right",
+                         active: model.settings.callStyle == .homeCamera)
+                }
+                Button {
+                    model.switchCallStyle(to: .videoCall)
+                } label: {
+                    pill("双向视频", icon: "video",
+                         active: model.settings.callStyle == .videoCall)
+                }
             }
             Spacer(minLength: 0)
             Button {
@@ -111,18 +126,15 @@ struct CallScreen: View {
         )
     }
 
-    // MARK: - Pads
+    // MARK: - Sticks
 
-    private func movePad(size: CGFloat) -> some View {
-        RoundPad(size: size, centerIcon: "arrow.up.and.down.and.arrow.left.and.right") { direction in
-            let pair = movePair(direction)
-            model.holdMove(pair.0, slow: pair.1, fast: pair.2)
-        } onUp: {
-            model.releaseMove()
-        }
+    private func moveStick(size: CGFloat) -> some View {
+        JoystickPad(size: size, centerIcon: "arrow.up.and.down.and.arrow.left.and.right",
+                    onVector: { vector in handleMove(vector) },
+                    onEnd: { endMove() })
     }
 
-    private func headPad(size: CGFloat) -> some View {
+    private func headStick(size: CGFloat) -> some View {
         VStack(spacing: 10) {
             Button {
                 model.resetHead()
@@ -133,40 +145,125 @@ struct CallScreen: View {
                     .frame(width: size * 0.30, height: size * 0.30)
                     .background(Color(white: 0.22), in: Circle())
             }
-            RoundPad(size: size, centerIcon: "face.smiling") { direction in
-                switch direction {
-                case .up: model.holdHead(DataChannelCommands.Head.up)
-                case .down: model.holdHead(DataChannelCommands.Head.down)
-                case .left: model.holdHead(DataChannelCommands.Head.left)
-                case .right: model.holdHead(DataChannelCommands.Head.right)
-                }
-            } onUp: {
-                model.releaseHead()
-            }
+            JoystickPad(size: size, centerIcon: "face.smiling",
+                        onVector: { vector in handleHead(vector) },
+                        onEnd: { endHead() })
         }
     }
 
-    private func movePair(
-        _ direction: PadDirection
-    ) -> (String, DataChannelCommands.Velocity, DataChannelCommands.Velocity) {
-        switch direction {
-        case .up:
-            return (DataChannelCommands.Body.forward,
-                    DataChannelCommands.Speed.forwardSlow,
-                    DataChannelCommands.Speed.forwardFast)
-        case .down:
+    private func handleMove(_ vector: CGVector) {
+        guard let command = moveCommand(vector) else {
+            endMove()
+            return
+        }
+        let magnitude = sqrt(vector.dx * vector.dx + vector.dy * vector.dy)
+        let fast = magnitude > 0.70
+        let key = command.0 + (fast ? "+" : "-")
+        guard key != moveKey else { return }
+        moveKey = key
+        model.drive(command.0, slow: command.1, fast: command.2, fastMode: fast)
+    }
+
+    private func endMove() {
+        guard moveKey != nil else { return }
+        moveKey = nil
+        model.releaseMove()
+    }
+
+    private func handleHead(_ vector: CGVector) {
+        let magnitude = sqrt(vector.dx * vector.dx + vector.dy * vector.dy)
+        guard magnitude > 0.25 else {
+            endHead()
+            return
+        }
+        let key: String
+        if abs(vector.dy) >= abs(vector.dx) {
+            key = vector.dy < 0 ? DataChannelCommands.Head.up : DataChannelCommands.Head.down
+        } else {
+            key = vector.dx < 0 ? DataChannelCommands.Head.left : DataChannelCommands.Head.right
+        }
+        guard key != headKey else { return }
+        if headKey != nil {
+            model.releaseHead()
+        }
+        headKey = key
+        model.holdHead(key)
+    }
+
+    private func endHead() {
+        guard headKey != nil else { return }
+        headKey = nil
+        model.releaseHead()
+    }
+
+    private func moveCommand(
+        _ vector: CGVector
+    ) -> (String, DataChannelCommands.Velocity, DataChannelCommands.Velocity)? {
+        let magnitude = sqrt(vector.dx * vector.dx + vector.dy * vector.dy)
+        guard magnitude > 0.25 else { return nil }
+        let x = vector.dx
+        let y = vector.dy
+        let diagonal: CGFloat = 0.40
+
+        if abs(y) >= abs(x) {
+            if y < 0 {
+                if x > diagonal {
+                    return (DataChannelCommands.Body.forwardRight,
+                            DataChannelCommands.Speed.forwardRightSlow,
+                            DataChannelCommands.Speed.forwardRightFast)
+                }
+                if x < -diagonal {
+                    return (DataChannelCommands.Body.forwardLeft,
+                            DataChannelCommands.Speed.forwardLeftSlow,
+                            DataChannelCommands.Speed.forwardLeftFast)
+                }
+                return (DataChannelCommands.Body.forward,
+                        DataChannelCommands.Speed.forwardSlow,
+                        DataChannelCommands.Speed.forwardFast)
+            }
+            if x > diagonal {
+                return (DataChannelCommands.Body.backwardRight,
+                        DataChannelCommands.Speed.backwardRightSlow,
+                        DataChannelCommands.Speed.backwardRightFast)
+            }
+            if x < -diagonal {
+                return (DataChannelCommands.Body.backwardLeft,
+                        DataChannelCommands.Speed.backwardLeftSlow,
+                        DataChannelCommands.Speed.backwardLeftFast)
+            }
             return (DataChannelCommands.Body.backward,
                     DataChannelCommands.Speed.backwardSlow,
                     DataChannelCommands.Speed.backwardFast)
-        case .left:
-            return (DataChannelCommands.Body.left,
-                    DataChannelCommands.Speed.leftSlow,
-                    DataChannelCommands.Speed.leftFast)
-        case .right:
+        }
+
+        if x > 0 {
+            if y < -diagonal {
+                return (DataChannelCommands.Body.forwardRight,
+                        DataChannelCommands.Speed.forwardRightSlow,
+                        DataChannelCommands.Speed.forwardRightFast)
+            }
+            if y > diagonal {
+                return (DataChannelCommands.Body.backwardRight,
+                        DataChannelCommands.Speed.backwardRightSlow,
+                        DataChannelCommands.Speed.backwardRightFast)
+            }
             return (DataChannelCommands.Body.right,
                     DataChannelCommands.Speed.rightSlow,
                     DataChannelCommands.Speed.rightFast)
         }
+        if y < -diagonal {
+            return (DataChannelCommands.Body.forwardLeft,
+                    DataChannelCommands.Speed.forwardLeftSlow,
+                    DataChannelCommands.Speed.forwardLeftFast)
+        }
+        if y > diagonal {
+            return (DataChannelCommands.Body.backwardLeft,
+                    DataChannelCommands.Speed.backwardLeftSlow,
+                    DataChannelCommands.Speed.backwardLeftFast)
+        }
+        return (DataChannelCommands.Body.left,
+                DataChannelCommands.Speed.leftSlow,
+                DataChannelCommands.Speed.leftFast)
     }
 
     // MARK: - Bottom
@@ -183,15 +280,15 @@ struct CallScreen: View {
                     .background(Color(white: 0.22), in: Capsule())
             }
             Button {
-                model.toggleFastMove()
+                model.toggleSpeaker()
             } label: {
-                Image(systemName: model.fastMove ? "hare.fill" : "tortoise.fill")
+                Image(systemName: model.speakerOn ? "speaker.wave.2.fill" : "speaker.slash.fill")
                     .font(.title3)
-                    .foregroundStyle(model.fastMove ? accent : .white)
+                    .foregroundStyle(model.speakerOn ? accent : .white)
                     .frame(width: 64, height: 52)
                     .background(Color(white: 0.22), in: Capsule())
             }
-            Text(model.dataChannelReady ? "已遥控 · 数据通道已开" : "连接中…")
+            Text(statusText)
                 .font(.caption)
                 .foregroundStyle(.white.opacity(0.75))
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -211,6 +308,13 @@ struct CallScreen: View {
             }
         }
         .padding(.horizontal, 14)
+    }
+
+    private var statusText: String {
+        var parts: [String] = []
+        parts.append(model.dataChannelReady ? "已遥控" : "正在连接")
+        parts.append(model.speakerOn ? "喇叭开" : "静音")
+        return parts.joined(separator: " · ")
     }
 }
 
@@ -238,7 +342,7 @@ enum PadDirection: String, CaseIterable, Hashable {
     }
 
     func offset(size: CGFloat) -> CGSize {
-        let distance = size * 0.30
+        let distance = size * 0.32
         switch self {
         case .up: return CGSize(width: 0, height: -distance)
         case .down: return CGSize(width: 0, height: distance)
@@ -248,23 +352,33 @@ enum PadDirection: String, CaseIterable, Hashable {
     }
 }
 
-/// Round pad with four press-and-hold chevrons around a coloured hub.
-struct RoundPad: View {
+/// A real stick: press anywhere and drag in any direction. The knob follows the
+/// finger, and the vector comes back normalised to -1...1 so the caller can pick
+/// eight directions plus a slow or fast speed.
+struct JoystickPad: View {
     let size: CGFloat
     let centerIcon: String
-    let onDown: (PadDirection) -> Void
-    let onUp: () -> Void
+    let onVector: (CGVector) -> Void
+    let onEnd: () -> Void
 
-    @State private var active: PadDirection?
+    @State private var knob: CGSize = .zero
+    @State private var active = false
 
     private let accent = Color(red: 0 / 255, green: 120 / 255, blue: 200 / 255)
 
     var body: some View {
+        let limit = size * 0.30
         ZStack {
             Circle()
                 .fill(Color(white: 0.28))
             Circle()
                 .stroke(Color.white.opacity(0.07), lineWidth: 2)
+            ForEach(PadDirection.allCases, id: \.self) { direction in
+                Image(systemName: direction.symbol)
+                    .font(.system(size: size * 0.10, weight: .bold))
+                    .foregroundStyle(active ? Color.white : Color(white: 0.80))
+                    .offset(direction.offset(size: size))
+            }
             Circle()
                 .fill(accent)
                 .frame(width: size * 0.42, height: size * 0.42)
@@ -273,33 +387,30 @@ struct RoundPad: View {
                         .font(.system(size: size * 0.15, weight: .semibold))
                         .foregroundStyle(.white.opacity(0.95))
                 )
-            ForEach(PadDirection.allCases, id: \.self) { direction in
-                chevron(direction)
-            }
+                .offset(knob)
+                .shadow(color: .black.opacity(0.35), radius: active ? 8 : 3, y: 2)
         }
         .frame(width: size, height: size)
-    }
-
-    private func chevron(_ direction: PadDirection) -> some View {
-        Image(systemName: direction.symbol)
-            .font(.system(size: size * 0.10, weight: .bold))
-            .foregroundStyle(active == direction ? Color.white : Color(white: 0.80))
-            .frame(width: size * 0.30, height: size * 0.30)
-            .contentShape(Rectangle())
-            .offset(direction.offset(size: size * 1.05))
-            .gesture(
-                DragGesture(minimumDistance: 0)
-                    .onChanged { _ in
-                        guard active != direction else { return }
-                        active = direction
-                        onDown(direction)
-                    }
-                    .onEnded { _ in
-                        guard active == direction else { return }
-                        active = nil
-                        onUp()
-                    }
-            )
+        .contentShape(Circle())
+        .gesture(
+            DragGesture(minimumDistance: 0)
+                .onChanged { value in
+                    active = true
+                    let translation = value.translation
+                    let distance = sqrt(translation.width * translation.width
+                                        + translation.height * translation.height)
+                    let clamped = min(distance, limit)
+                    let angle = atan2(translation.height, translation.width)
+                    knob = CGSize(width: cos(angle) * clamped, height: sin(angle) * clamped)
+                    onVector(CGVector(dx: cos(angle) * clamped / limit,
+                                      dy: sin(angle) * clamped / limit))
+                }
+                .onEnded { _ in
+                    active = false
+                    knob = .zero
+                    onEnd()
+                }
+        )
     }
 }
 
