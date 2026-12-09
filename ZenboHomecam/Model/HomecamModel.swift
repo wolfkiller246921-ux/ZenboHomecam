@@ -436,7 +436,7 @@ final class HomecamModel: ObservableObject {
 
     private func log(_ text: String, _ kind: LogKind) {
         let formatter = Self.clock
-        let line = LogLine(time: formatter.string(from: Date()), text: clip(text), kind: kind)
+        let line = LogLine(time: formatter.string(from: Date()), text: clip(text), fullText: text, kind: kind)
         logs.append(line)
         if logs.count > 300 {
             logs.removeFirst(logs.count - 300)

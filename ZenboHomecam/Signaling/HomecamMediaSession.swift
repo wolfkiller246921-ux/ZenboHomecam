@@ -4,11 +4,13 @@ import WebRTC
 /// Caller-side media for the official homecam session.
 ///
 /// The fake cloud only forwards `send_msg` to the other peer as `send_msg_client`.
-/// This phone is the offerer. The offer uses WebRTC's normal RTCP mux (`require`);
-/// it does not strip `a=rtcp-mux` and it does not talk to port 8765.
+/// This phone stays the offerer. The offer uses Plan B (`sdpSemantics = .planB`)
+/// plus a local stream id `ARDAMS`, so the SDP groups `audio video data` with
+/// audio before video. It does not talk to port 8765.
 ///
-/// Signaling JSON is a string: `type` is `offer`, `answer`, `candidate`, or
-/// `*_media_status`. Head and walk lines go out on the DataChannel, not Socket.IO.
+/// Signaling JSON is a string. `sdp` is written before `type`. Candidates use
+/// `id`/`label` with mid names `audio`, `video`, or `data`. Head and walk lines
+/// go out on the DataChannel labeled `sdk_user`, not Socket.IO.
 final class HomecamMediaSession: NSObject {
     var onSend: ((String) -> Void)?
     var onLog: ((String) -> Void)?
@@ -20,11 +22,18 @@ final class HomecamMediaSession: NSObject {
     private var localChannel: RTCDataChannel?
     private var remoteChannel: RTCDataChannel?
     private var videoTrack: RTCVideoTrack?
+    private var localStream: RTCMediaStream?
     private var started = false
+    private var localOfferSet = false
     private var hasRemoteDescription = false
+    private var answerArrived = false
     private var pendingSignals: [String] = []
     private var pendingCandidates: [RTCIceCandidate] = []
+    private var queuedAnswerSDP: String?
+    private var lastOfferSDP = ""
+    private var midByIndex: [Int32: String] = [:]
     private let stunURL = "stun:stun.l.google.com:19302"
+    private let dataChannelLabel = "sdk_user"
 
     func startOfferIfNeeded() {
         onMain { [weak self] in
@@ -53,6 +62,12 @@ final class HomecamMediaSession: NSObject {
         onMain { [weak self] in
             guard let self else { return }
             self.started = false
+            self.localOfferSet = false
+            self.answerArrived = false
+            self.queuedAnswerSDP = nil
+            self.lastOfferSDP = ""
+            self.midByIndex.removeAll()
+            self.localStream = nil
             self.videoTrack = nil
             self.localChannel?.delegate = nil
             self.remoteChannel?.delegate = nil
@@ -77,7 +92,9 @@ final class HomecamMediaSession: NSObject {
         self.factory = factory
 
         let config = RTCConfiguration()
-        config.sdpSemantics = .unifiedPlan
+        // Deprecated in M137, but the robot's native stack is Plan B and only
+        // answers an offer whose mids are audio/video/data.
+        config.sdpSemantics = .planB
         config.rtcpMuxPolicy = .require
         config.bundlePolicy = .maxBundle
         config.continualGatheringPolicy = .gatherContinually
@@ -91,18 +108,23 @@ final class HomecamMediaSession: NSObject {
         }
         peerConnection = pc
 
-        let video = RTCRtpTransceiverInit()
-        video.direction = .recvOnly
-        _ = pc.addTransceiver(of: .video, init: video)
-        let audio = RTCRtpTransceiverInit()
-        audio.direction = .recvOnly
-        _ = pc.addTransceiver(of: .audio, init: audio)
+        let audioSource = factory.audioSource(with: nil)
+        let audioTrack = factory.audioTrack(with: audioSource, trackId: "ARDAMSa0")
+        let videoSource = factory.videoSource()
+        let localVideo = factory.videoTrack(with: videoSource, trackId: "ARDAMSv0")
+        let stream = factory.mediaStream(withStreamId: "ARDAMS")
+        stream.addAudioTrack(audioTrack)
+        stream.addVideoTrack(localVideo)
+        pc.add(stream)
+        localStream = stream
 
         let channelConfig = RTCDataChannelConfiguration()
         channelConfig.isOrdered = true
-        if let channel = pc.dataChannel(forLabel: "dataChannel", configuration: channelConfig) {
+        channelConfig.channelId = 1
+        if let channel = pc.dataChannel(forLabel: dataChannelLabel, configuration: channelConfig) {
             channel.delegate = self
             localChannel = channel
+            onLog?("已创建数据通道 \(dataChannelLabel) id=1")
         }
 
         let audioSession = RTCAudioSession.sharedInstance()
@@ -127,19 +149,13 @@ final class HomecamMediaSession: NSObject {
                     self.onLog?("创建 offer 没有 SDP")
                     return
                 }
-                self.peerConnection?.setLocalDescription(sdp) { [weak self] error in
-                    self?.onMain {
-                        guard let self else { return }
-                        if let error {
-                            self.onLog?("设置本地 offer 失败：\(error.localizedDescription)")
-                            return
-                        }
-                        self.emit(["type": "offer", "sdp": sdp.sdp])
-                        self.emit(["type": "video_media_status", "enable": true])
-                        self.emit(["type": "audio_media_status", "enable": true])
-                        self.onLog?("已发送 offer")
-                    }
+                let aligned = PlanBOfferAligner.align(sdp.sdp)
+                if aligned.changed {
+                    self.onLog?("Plan B offer 已改写成 BUNDLE audio video data")
+                } else {
+                    self.onLog?("Plan B offer 已是 audio/video/data 分组")
                 }
+                self.installLocalOffer(aligned.sdp, fallback: sdp.sdp)
             }
         }
     }
@@ -158,25 +174,21 @@ final class HomecamMediaSession: NSObject {
             onLog?("无法解析信令 \(text.prefix(120))")
             return
         }
+        if signal.sdp != nil || signal.candidate != nil {
+            onLog?("完整入站 \(text)")
+        }
         switch signal.type {
         case "answer", "pranswer":
             guard let sdp = signal.sdp else {
                 onLog?("answer 没有 sdp")
                 return
             }
-            let description = RTCSessionDescription(type: .answer, sdp: sdp)
-            peerConnection?.setRemoteDescription(description) { [weak self] error in
-                self?.onMain {
-                    guard let self else { return }
-                    if let error {
-                        self.onLog?("设置 answer 失败：\(error.localizedDescription)")
-                        return
-                    }
-                    self.hasRemoteDescription = true
-                    self.flushCandidates()
-                    self.onLog?("已设置 answer")
-                }
+            if !localOfferSet {
+                queuedAnswerSDP = sdp
+                onLog?("answer 先到，等本地 offer 设置完再应用")
+                return
             }
+            applyRemoteAnswer(sdp)
         case "offer":
             onLog?("收到对端 offer。本机保持主叫，不改成 answerer。")
         case "candidate":
@@ -216,6 +228,83 @@ final class HomecamMediaSession: NSObject {
         }
     }
 
+    private func installLocalOffer(_ preferred: String, fallback: String) {
+        setLocalOffer(preferred) { [weak self] error in
+            guard let self else { return }
+            if error != nil, preferred != fallback {
+                self.onLog?("改写后的 offer 未被接受，改用原生 SDP：\(error?.localizedDescription ?? "")")
+                self.setLocalOffer(fallback) { [weak self] fallbackError in
+                    guard let self else { return }
+                    if let fallbackError {
+                        self.onLog?("设置本地 offer 失败：\(fallbackError.localizedDescription)")
+                        return
+                    }
+                    self.finishLocalOffer(fallback)
+                }
+                return
+            }
+            if let error {
+                self.onLog?("设置本地 offer 失败：\(error.localizedDescription)")
+                return
+            }
+            self.finishLocalOffer(preferred)
+        }
+    }
+
+    private func setLocalOffer(_ sdp: String, done: @escaping (Error?) -> Void) {
+        let description = RTCSessionDescription(type: .offer, sdp: sdp)
+        peerConnection?.setLocalDescription(description) { [weak self] error in
+            self?.onMain {
+                done(error)
+            }
+        }
+    }
+
+    private func finishLocalOffer(_ sdp: String) {
+        localOfferSet = true
+        lastOfferSDP = sdp
+        indexMids(sdp)
+        let json = SignalingJSON.object([
+            ("sdp", .string(sdp)),
+            ("type", .string("offer")),
+        ])
+        onSend?(json)
+        onLog?("完整 offer \(json)")
+        emitOrdered([
+            ("type", .string("video_media_status")),
+            ("enable", .bool(true)),
+        ])
+        emitOrdered([
+            ("type", .string("audio_media_status")),
+            ("enable", .bool(true)),
+        ])
+        onLog?("已发送 offer")
+        logSummary()
+        if let queued = queuedAnswerSDP {
+            queuedAnswerSDP = nil
+            applyRemoteAnswer(queued)
+        }
+    }
+
+    private func applyRemoteAnswer(_ sdp: String) {
+        let description = RTCSessionDescription(type: .answer, sdp: sdp)
+        peerConnection?.setRemoteDescription(description) { [weak self] error in
+            self?.onMain {
+                guard let self else { return }
+                if let error {
+                    self.onLog?("设置 answer 失败：\(error.localizedDescription)")
+                    return
+                }
+                self.answerArrived = true
+                self.hasRemoteDescription = true
+                self.flushCandidates()
+                self.onLog?("已设置 answer")
+                self.onLog?("完整 answer \(SignalingJSON.object([("sdp", .string(sdp)), ("type", .string("answer"))]))")
+                self.logSummary()
+            }
+        }
+    }
+
     private func emit(_ object: [String: Any]) {
         guard JSONSerialization.isValidJSONObject(object),
               let data = try? JSONSerialization.data(withJSONObject: object),
@@ -224,6 +313,57 @@ final class HomecamMediaSession: NSObject {
             return
         }
         onSend?(text)
+    }
+
+    private func emitOrdered(_ fields: [(String, SignalingJSON.Scalar)]) {
+        onSend?(SignalingJSON.object(fields))
+    }
+
+    private func midName(for candidate: RTCIceCandidate) -> String {
+        if let mid = candidate.sdpMid, mid == "audio" || mid == "video" || mid == "data" {
+            return mid
+        }
+        if let mapped = midByIndex[candidate.sdpMLineIndex] {
+            return mapped
+        }
+        switch candidate.sdpMLineIndex {
+        case 0: return "audio"
+        case 1: return "video"
+        case 2: return "data"
+        default: return candidate.sdpMid ?? "audio"
+        }
+    }
+
+    private func indexMids(_ sdp: String) {
+        midByIndex.removeAll()
+        var index: Int32 = -1
+        var waitingForMid = false
+        for line in sdp.replacingOccurrences(of: "\r\n", with: "\n").split(separator: "\n") {
+            if line.hasPrefix("m=") {
+                index += 1
+                waitingForMid = true
+            } else if waitingForMid, line.hasPrefix("a=mid:") {
+                midByIndex[index] = String(line.dropFirst("a=mid:".count))
+                waitingForMid = false
+            }
+        }
+    }
+
+    private func logSummary() {
+        let bundle = PlanBOfferAligner.bundleNames(lastOfferSDP).joined(separator: " ")
+        let lines = PlanBOfferAligner.mLineOrder(lastOfferSDP).joined(separator: ",")
+        let state = localChannel.map { Self.channelStateName($0.readyState) } ?? "none"
+        onLog?("摘要 BUNDLE=\(bundle.isEmpty ? "?" : bundle) m行=\(lines.isEmpty ? "?" : lines) answer=\(answerArrived ? "已到" : "未到") DC=\(dataChannelLabel)/\(state)")
+    }
+
+    private static func channelStateName(_ state: RTCDataChannelState) -> String {
+        switch state {
+        case .connecting: return "connecting"
+        case .open: return "open"
+        case .closing: return "closing"
+        case .closed: return "closed"
+        @unknown default: return "unknown"
+        }
     }
 
     private func sendData(_ text: String, logSend: Bool = true) {
@@ -309,14 +449,15 @@ extension HomecamMediaSession: RTCPeerConnectionDelegate {
     func peerConnection(_ peerConnection: RTCPeerConnection, didGenerate candidate: RTCIceCandidate) {
         onMain { [weak self] in
             guard let self else { return }
-            let mid = candidate.sdpMid ?? "0"
-            self.emit([
-                "type": "candidate",
-                "candidate": candidate.sdp,
-                "sdpMid": mid,
-                "sdpMLineIndex": Int(candidate.sdpMLineIndex),
-                "id": mid,
-                "label": Int(candidate.sdpMLineIndex),
+            let mid = self.midName(for: candidate)
+            let index = Int(candidate.sdpMLineIndex)
+            self.emitOrdered([
+                ("id", .string(mid)),
+                ("label", .int(index)),
+                ("candidate", .string(candidate.sdp)),
+                ("sdpMid", .string(mid)),
+                ("sdpMLineIndex", .int(index)),
+                ("type", .string("candidate")),
             ])
         }
     }
@@ -364,8 +505,9 @@ extension HomecamMediaSession: RTCDataChannelDelegate {
         onMain { [weak self] in
             self?.adopt(dataChannel)
             if dataChannel.readyState == .open {
-                self?.onLog?("数据通道已开")
+                self?.onLog?("数据通道已开 \(dataChannel.label)")
             }
+            self?.logSummary()
         }
     }
 
@@ -392,8 +534,7 @@ private struct RtcInbound {
 
     static func parse(_ text: String) -> RtcInbound? {
         guard let data = text.data(using: .utf8),
-              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let type = object["type"] as? String else {
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             return nil
         }
         var sdp = object["sdp"] as? String
@@ -403,19 +544,174 @@ private struct RtcInbound {
         if sdp == nil, let nested = object["sdp"] as? [String: Any] {
             sdp = nested["sdp"] as? String
         }
+        let candidate = object["candidate"] as? String
+        let type = inferredType(object["type"] as? String, sdp: sdp, candidate: candidate)
+        guard let type else { return nil }
         return RtcInbound(
             type: type,
             sdp: sdp,
-            candidate: object["candidate"] as? String,
+            candidate: candidate,
             sdpMid: (object["sdpMid"] as? String) ?? (object["id"] as? String),
             sdpMLineIndex: int32(object["sdpMLineIndex"]) ?? int32(object["label"]),
             enable: object["enable"] as? Bool
         )
     }
 
+    /// Messages without `type` are still accepted. A candidate field is a
+    /// candidate. An SDP that uses DTLS `a=setup:active` is an answer; other
+    /// SDP is treated as an offer.
+    private static func inferredType(_ explicit: String?, sdp: String?, candidate: String?) -> String? {
+        if let explicit, !explicit.isEmpty { return explicit }
+        if let candidate, !candidate.isEmpty { return "candidate" }
+        guard let sdp, !sdp.isEmpty else { return nil }
+        if sdp.contains("a=setup:active") { return "answer" }
+        return "offer"
+    }
+
     private static func int32(_ value: Any?) -> Int32? {
         if let number = value as? NSNumber { return number.int32Value }
         if let number = value as? Int { return Int32(number) }
         return nil
+    }
+}
+
+enum SignalingJSON {
+    enum Scalar {
+        case string(String)
+        case int(Int)
+        case bool(Bool)
+
+        var json: String {
+            switch self {
+            case .string(let value):
+                return "\"\(escape(value))\""
+            case .int(let value):
+                return String(value)
+            case .bool(let value):
+                return value ? "true" : "false"
+            }
+        }
+
+        private func escape(_ value: String) -> String {
+            var out = ""
+            for character in value {
+                switch character {
+                case "\\": out += "\\\\"
+                case "\"": out += "\\\""
+                case "\n": out += "\\n"
+                case "\r": out += "\\r"
+                case "\t": out += "\\t"
+                default: out.append(character)
+                }
+            }
+            return out
+        }
+    }
+
+    static func object(_ fields: [(String, Scalar)]) -> String {
+        let body = fields.map { "\"\($0.0)\":\($0.1.json)" }.joined(separator: ",")
+        return "{\(body)}"
+    }
+}
+
+/// Puts audio, then video, then data into a Plan B offer and names the mids
+/// `audio` / `video` / `data`. Used when the generated offer still has numeric
+/// mids (`BUNDLE 0 1 2`) or video before audio.
+enum PlanBOfferAligner {
+    struct Result {
+        var sdp: String
+        var changed: Bool
+    }
+
+    static func align(_ sdp: String) -> Result {
+        let normalized = sdp.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+        var lines = normalized.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        if lines.last?.isEmpty == true { lines.removeLast() }
+
+        var session: [String] = []
+        var sections: [[String]] = []
+        var current: [String] = []
+        var inMedia = false
+        for line in lines {
+            if line.hasPrefix("m=") {
+                if inMedia { sections.append(current) }
+                current = [line]
+                inMedia = true
+            } else if inMedia {
+                current.append(line)
+            } else {
+                session.append(line)
+            }
+        }
+        if inMedia { sections.append(current) }
+
+        let rank = ["audio": 0, "video": 1, "data": 2, "other": 3]
+        let sorted = sections.sorted { rank[kind($0), default: 3] < rank[kind($1), default: 3] }
+        let aligned = sorted.map(withOfficialMid)
+        let names = aligned.map(kind).filter { $0 != "other" }
+        var newSession: [String] = []
+        var sawBundle = false
+        var sawMsid = false
+        for line in session where line != "a=extmap-allow-mixed" {
+            if line.hasPrefix("a=group:BUNDLE") {
+                newSession.append("a=group:BUNDLE \(names.joined(separator: " "))")
+                sawBundle = true
+            } else if line.hasPrefix("a=msid-semantic:") {
+                newSession.append("a=msid-semantic: WMS ARDAMS")
+                sawMsid = true
+            } else {
+                newSession.append(line)
+            }
+        }
+        if !sawBundle {
+            newSession.append("a=group:BUNDLE \(names.joined(separator: " "))")
+        }
+        if !sawMsid {
+            newSession.append("a=msid-semantic: WMS ARDAMS")
+        }
+        let rebuilt = (newSession + aligned.flatMap { $0 }).joined(separator: "\r\n") + "\r\n"
+        let original = normalized.split(separator: "\n", omittingEmptySubsequences: false).map(String.init).filter { !$0.isEmpty }.joined(separator: "\r\n") + "\r\n"
+        return Result(sdp: rebuilt, changed: rebuilt != original)
+    }
+
+    static func bundleNames(_ sdp: String) -> [String] {
+        for line in sdp.replacingOccurrences(of: "\r\n", with: "\n").split(separator: "\n") where line.hasPrefix("a=group:BUNDLE") {
+            return line.dropFirst("a=group:BUNDLE".count).split(separator: " ").map { String($0) }.filter { !$0.isEmpty }
+        }
+        return []
+    }
+
+    static func mLineOrder(_ sdp: String) -> [String] {
+        sdp.replacingOccurrences(of: "\r\n", with: "\n").split(separator: "\n").compactMap { line in
+            if line.hasPrefix("m=audio") { return "audio" }
+            if line.hasPrefix("m=video") { return "video" }
+            if line.hasPrefix("m=application") { return "data" }
+            return nil
+        }
+    }
+
+    private static func kind(_ section: [String]) -> String {
+        guard let first = section.first else { return "other" }
+        if first.hasPrefix("m=audio") { return "audio" }
+        if first.hasPrefix("m=video") { return "video" }
+        if first.hasPrefix("m=application") { return "data" }
+        return "other"
+    }
+
+    private static func withOfficialMid(_ section: [String]) -> [String] {
+        let mid = kind(section)
+        guard mid != "other" else { return section }
+        var replaced = false
+        var out = section.map { line -> String in
+            if line.hasPrefix("a=mid:") {
+                replaced = true
+                return "a=mid:\(mid)"
+            }
+            return line
+        }
+        if !replaced, !out.isEmpty {
+            out.insert("a=mid:\(mid)", at: min(1, out.count))
+        }
+        return out
     }
 }

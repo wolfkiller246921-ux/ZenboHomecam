@@ -23,7 +23,10 @@ import Foundation
 ///   broadcasts `send_msg` to the other peer as `send_msg_client`.
 enum CallSignaling {
     static func roomName() -> String {
-        "hc-\(Int(Date().timeIntervalSince1970 * 1000))"
+        // Official homecam caller uses this room name. The fake cloud still
+        // forwards it as MQTT room_name; the robot opened the callee page for
+        // the earlier hc- rooms, but the gold SDP sessions use this one.
+        "type_home_cam"
     }
 
     static func authenticationBody(cusId: String, ticket: String, jwToken: String?) -> [String: Any] {

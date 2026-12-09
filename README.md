@@ -109,7 +109,7 @@ iOS 第一次访问局域网地址时，系统会问本地网络权限，需要�
 
 ## 画面和遥控
 
-`HomecamMediaSession` 在 `receive_call_ready` / `answer_client_ready` 之后建立 `RTCPeerConnection`，角色是主叫。offer 使用 WebRTC 默认的 RTCP mux（`require`），不拆 `a=rtcp-mux`，也不走 8765。
+`HomecamMediaSession` 在 `receive_call_ready` / `answer_client_ready` 之后建立 `RTCPeerConnection`，角色仍是主叫。offer 用 Plan B（`sdpSemantics = .planB`，WebRTC 137 里仍在，已标过时），本地流 id 是 `ARDAMS`，分组是 `audio video data`，音频 m 行在视频前面。数据通道标签是 `sdk_user`，id 为 1。房间名是 `type_home_cam`。不拆 `a=rtcp-mux`，也不走 8765。
 
 信令 JSON 字符串的 `type` 为 `offer`、`answer`、`candidate` 或 `*_media_status`。candidate 同时带 `sdpMid` / `sdpMLineIndex` 和 `id` / `label`。挂断会关掉 peer connection。
 

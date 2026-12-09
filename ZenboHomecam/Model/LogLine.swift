@@ -11,9 +11,12 @@ struct LogLine: Identifiable {
     let id = UUID()
     let time: String
     let text: String
+    /// Untruncated line. The on-screen pane may show a shorter `text`.
+    let fullText: String
     let kind: LogKind
 
     var display: String { "\(time)  \(text)" }
+    var copyText: String { "\(time)  \(fullText)" }
 
     var tint: Color {
         switch kind {
