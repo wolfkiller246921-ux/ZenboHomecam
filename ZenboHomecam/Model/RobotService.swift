@@ -52,6 +52,7 @@ final class RobotService: ObservableObject {
     @Published var videoDur = 0.0
     @Published var quality = 0
     @Published var qualityName = ""
+    @Published var history: [VideoHistoryItem] = []
 
     // Bilibili login
     @Published var qrImage: UIImage?
@@ -288,6 +289,35 @@ final class RobotService: ObservableObject {
         videoPos = Double(status["pos"] as? Int ?? 0)
         videoDur = Double(status["dur"] as? Int ?? 0)
         qualityName = status["qnName"] as? String ?? qualityName
+    }
+
+    /// Stops the video and lets the robot fall back to its face screen.
+    func stopVideo() async {
+        guard let api else { return }
+        _ = try? await api.post("/stop")
+        videoTitle = ""
+        videoMessage = "已停止"
+        videoPlaying = false
+        videoPos = 0
+        videoDur = 0
+    }
+
+    func loadHistory() async {
+        guard let api, connected else { return }
+        guard let result = try? await api.get("/history") else { return }
+        let raw = result["items"] as? [[String: Any]] ?? (result["data"] as? [[String: Any]] ?? [])
+        history = raw.compactMap { item in
+            let url = item["u"] as? String ?? ""
+            let title = item["t"] as? String ?? ""
+            guard !url.isEmpty || !title.isEmpty else { return nil }
+            return VideoHistoryItem(title: title.isEmpty ? url : title, url: url)
+        }
+    }
+
+    func clearHistory() async {
+        guard let api else { return }
+        _ = try? await api.get("/histclear")
+        history = []
     }
 
     // MARK: - Bilibili login by QR

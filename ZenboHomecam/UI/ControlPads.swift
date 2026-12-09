@@ -6,6 +6,8 @@ import WebRTC
 /// action bar along the bottom. Geometry follows the 2405x1013 control screen.
 struct CallScreen: View {
     @EnvironmentObject private var model: HomecamModel
+    @EnvironmentObject private var robot: RobotService
+    @Environment(\.scenePhase) private var scenePhase
     @State private var showLog = false
     @State private var moveKey: String?
     @State private var headKey: String?
@@ -49,7 +51,19 @@ struct CallScreen: View {
             }
         }
         .background(Color.black)
-        .onAppear { Orientation.lock(.landscape) }
+        .onAppear {
+            Orientation.lock(.landscape)
+            // A Bilibili video left running on the robot eats its CPU and makes
+            // the call lag, so shut it down before driving.
+            if robot.videoPlaying {
+                Task { await robot.stopVideo() }
+            }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active && model.isInCall {
+                Orientation.lock(.landscape)
+            }
+        }
         .onDisappear {
             Orientation.lock(.allButUpsideDown)
             model.releaseMove()

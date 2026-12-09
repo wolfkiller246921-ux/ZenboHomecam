@@ -32,6 +32,12 @@ struct Song: Identifiable, Equatable {
     }
 }
 
+struct VideoHistoryItem: Identifiable, Equatable {
+    let title: String
+    let url: String
+    var id: String { url + title }
+}
+
 /// HTTP client for the robot's own service on port 8765.
 ///
 /// Everything is JSON. The session cookie comes from a form post to `/login`

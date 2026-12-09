@@ -480,6 +480,7 @@ final class HomecamModel: ObservableObject {
         session.onDataChannelOpen = { [weak self] open in
             Task { @MainActor in
                 self?.dataChannelReady = open
+                self?.log(open ? "数据通道已开 sdk_user" : "数据通道已关闭", open ? .info : .error)
                 if open {
                     self?.signalNote = "数据通道已开。按住转头或行走，松开即停。"
                 }

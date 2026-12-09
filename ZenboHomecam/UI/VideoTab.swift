@@ -16,12 +16,17 @@ struct VideoTab: View {
             Form {
                 linkSection
                 playingSection
+                historySection
                 qrSection
                 qualitySection
                 volumeSection
             }
             .navigationTitle("视频")
             .navigationBarTitleDisplayMode(.inline)
+            .task {
+                await robot.loadHistory()
+                await robot.refreshVideo()
+            }
         }
     }
 
@@ -30,9 +35,16 @@ struct VideoTab: View {
             TextField("粘贴 B 站链接或 BV 号", text: $robot.videoLink)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
-            Button("在机器人上播放") {
-                Task { await robot.playVideo() }
+            Button {
+                Task {
+                    await robot.playVideo()
+                    await robot.refreshVideo()
+                }
+            } label: {
+                Label("在机器人上播放", systemImage: "play.rectangle.fill")
+                    .frame(maxWidth: .infinity)
             }
+            .buttonStyle(.borderedProminent)
             .disabled(robot.videoLink.trimmingCharacters(in: .whitespaces).isEmpty)
         } footer: {
             Text("播放的是机器人屏幕，手机这边只做遥控。看家通话时不要点视频，会抢屏幕。")
@@ -48,7 +60,12 @@ struct VideoTab: View {
                 value: "\(seconds(robot.videoPos)) / \(seconds(robot.videoDur))"
             )
             progressSlider
-            HStack(spacing: 16) {
+            if robot.videoDur <= 0 {
+                Text("还没读到时长，等开始播放后再拖进度")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+            HStack(spacing: 12) {
                 Button {
                     Task { await robot.toggleVideoPause(true) }
                 } label: {
@@ -58,6 +75,11 @@ struct VideoTab: View {
                     Task { await robot.toggleVideoPause(false) }
                 } label: {
                     Label("继续", systemImage: "play.fill")
+                }
+                Button(role: .destructive) {
+                    Task { await robot.stopVideo() }
+                } label: {
+                    Label("停止", systemImage: "stop.fill")
                 }
             }
             .buttonStyle(.bordered)
@@ -72,11 +94,57 @@ struct VideoTab: View {
             ),
             in: 0...Double(max(robot.videoDur, 1)),
             onEditingChanged: { editing in
-                if !editing {
+                if !editing && robot.videoDur > 0 {
                     Task { await robot.seekVideo(milliseconds: Int(robot.videoPos)) }
                 }
             }
         )
+        .disabled(robot.videoDur <= 0)
+    }
+
+    private var historySection: some View {
+        Section {
+            if robot.history.isEmpty {
+                Text("还没有播放记录")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else {
+                ForEach(robot.history) { item in
+                    Button {
+                        robot.videoLink = item.url
+                        Task {
+                            await robot.playVideo()
+                            await robot.refreshVideo()
+                        }
+                    } label: {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(item.title)
+                                .font(.subheadline)
+                                .lineLimit(2)
+                            Text(item.url)
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                }
+                Button("清空历史", role: .destructive) {
+                    Task { await robot.clearHistory() }
+                }
+            }
+        } header: {
+            HStack {
+                Text("播放历史")
+                Spacer()
+                Button("刷新") {
+                    Task { await robot.loadHistory() }
+                }
+                .font(.caption)
+            }
+        } footer: {
+            Text("历史存在机器人上，点一条就会重新推给机器人播放。")
+        }
     }
 
     private var qrSection: some View {
@@ -136,7 +204,7 @@ struct VideoTab: View {
         } header: {
             Text("音量")
         } footer: {
-            Text("这条就是机器人的媒体音量，和音乐页共用。以前分开调的两套音量已经合并。")
+            Text("这条就是机器人的媒体音量，和音乐页共用。")
         }
     }
 

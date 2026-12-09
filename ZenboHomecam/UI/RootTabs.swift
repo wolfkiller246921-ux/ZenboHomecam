@@ -2,6 +2,7 @@ import SwiftUI
 
 struct RootTabs: View {
     @EnvironmentObject private var robot: RobotService
+    @EnvironmentObject private var homecam: HomecamModel
 
     var body: some View {
         TabView {
@@ -17,6 +18,9 @@ struct RootTabs: View {
         .task {
             if !robot.connected {
                 await robot.connect()
+            }
+            if homecam.phase == .idle {
+                homecam.toggleConnection()
             }
         }
     }
