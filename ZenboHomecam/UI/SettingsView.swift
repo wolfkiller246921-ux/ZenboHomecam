@@ -49,6 +49,23 @@ struct SettingsView: View {
                 }
 
                 Section {
+                    Picker("媒体策略", selection: $model.settings.strategy) {
+                        ForEach(MediaStrategy.all.indices, id: \.self) { index in
+                            Text(MediaStrategy.all[index].title).tag(index)
+                        }
+                    }
+                    Text(MediaStrategy.at(model.settings.strategy).detail)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Toggle("呼叫前先挂断一次", isOn: $model.settings.hangupBeforeCall)
+                    Toggle("使用 STUN", isOn: $model.settings.useStun)
+                } header: {
+                    Text("调试")
+                } footer: {
+                    Text("策略在点「看家/呼叫」时生效，换一条试就行，不用重装。A 只发视频、完全照官方；B/C 发音视频，区别是数据通道用老写法还是新写法；D 先等机器人自己开口。呼叫前挂断默认关——机器人挂断后可能把来电方拉黑一段时间。")
+                }
+
+                Section {
                     TextField("ZSERIAL001", text: $model.settings.robotUID)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()

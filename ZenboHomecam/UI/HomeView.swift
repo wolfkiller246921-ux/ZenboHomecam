@@ -40,7 +40,9 @@ struct HomeView: View {
                 model.persistSettings()
             }
             .onChange(of: scenePhase) { _, phase in
-                if phase != .active {
+                if phase == .active {
+                    model.noteForeground()
+                } else {
                     model.noteBackground()
                 }
             }

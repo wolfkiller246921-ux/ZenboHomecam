@@ -30,8 +30,36 @@ struct AppSettings: Codable, Equatable {
     var trustSelfSigned: Bool = true
     var robotUID: String = FakeCloudIdentity.robotUID
     var callStyle: CallStyle = .homeCamera
+    /// Which media strategy to use. See `MediaStrategy`.
+    var strategy: Int = 1
+    /// The robot may blacklist a caller right after a hangup, so hanging up
+    /// before every call is risky. Off by default.
+    var hangupBeforeCall: Bool = false
+    /// The robot turns its own TCP candidates off; STUN is useless on a LAN and
+    /// adds noise. Off by default.
+    var useStun: Bool = false
 
     private static let storageKey = "zenbohomecam.settings"
+
+    init() {}
+
+    enum CodingKeys: String, CodingKey {
+        case host, port, domainOverride, trustSelfSigned, robotUID, callStyle
+        case strategy, hangupBeforeCall, useStun
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        host = try container.decodeIfPresent(String.self, forKey: .host) ?? "192.168.1.240"
+        port = try container.decodeIfPresent(Int.self, forKey: .port) ?? 443
+        domainOverride = try container.decodeIfPresent(String.self, forKey: .domainOverride) ?? ""
+        trustSelfSigned = try container.decodeIfPresent(Bool.self, forKey: .trustSelfSigned) ?? true
+        robotUID = try container.decodeIfPresent(String.self, forKey: .robotUID) ?? FakeCloudIdentity.robotUID
+        callStyle = try container.decodeIfPresent(CallStyle.self, forKey: .callStyle) ?? .homeCamera
+        strategy = try container.decodeIfPresent(Int.self, forKey: .strategy) ?? 1
+        hangupBeforeCall = try container.decodeIfPresent(Bool.self, forKey: .hangupBeforeCall) ?? false
+        useStun = try container.decodeIfPresent(Bool.self, forKey: .useStun) ?? false
+    }
 
     static func load() -> AppSettings {
         guard let data = UserDefaults.standard.data(forKey: storageKey),
@@ -44,5 +72,55 @@ struct AppSettings: Codable, Equatable {
     func save() {
         guard let data = try? JSONEncoder().encode(self) else { return }
         UserDefaults.standard.set(data, forKey: Self.storageKey)
+    }
+}
+
+/// Bundled hypotheses. The user flips between them on the phone and reports
+/// which one shows video or moves the head.
+struct MediaStrategy {
+    var title: String
+    var detail: String
+    var includeAudio: Bool
+    var includeVideo: Bool
+    var includeData: Bool
+    var legacyData: Bool
+    var offerDelay: TimeInterval
+
+    static let all: [MediaStrategy] = [
+        MediaStrategy(
+            title: "A 官方看家",
+            detail: "只发视频+数据通道，完全照官方安卓的请求形状。",
+            includeAudio: false, includeVideo: true, includeData: true,
+            legacyData: true, offerDelay: 0.35
+        ),
+        MediaStrategy(
+            title: "B 音视频+通道（老写法）",
+            detail: "音频、视频、数据通道都发，数据段用机器人认识的老写法。",
+            includeAudio: true, includeVideo: true, includeData: true,
+            legacyData: true, offerDelay: 0.35
+        ),
+        MediaStrategy(
+            title: "C 音视频+通道（新写法）",
+            detail: "同 B，但数据段用画面库原生写法（不改写）。",
+            includeAudio: true, includeVideo: true, includeData: true,
+            legacyData: false, offerDelay: 0.35
+        ),
+        MediaStrategy(
+            title: "D 等机器人先发",
+            detail: "先等 2 秒；机器人自己发请求就回答它，否则自己发。",
+            includeAudio: true, includeVideo: true, includeData: true,
+            legacyData: true, offerDelay: 2.0
+        ),
+        MediaStrategy(
+            title: "E 只发视频（不带通道）",
+            detail: "诊断用：完全不提数据通道。若这条能出画面，说明是通道那一段把机器人搞挂了。",
+            includeAudio: false, includeVideo: true, includeData: false,
+            legacyData: true, offerDelay: 0.35
+        ),
+    ]
+
+    static func at(_ index: Int) -> MediaStrategy {
+        guard index >= 0 && index < all.count else { return all[1] }
+        return all[index]
     }
 }

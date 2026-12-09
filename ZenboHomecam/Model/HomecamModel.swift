@@ -48,6 +48,7 @@ final class HomecamModel: ObservableObject {
     private var connectGeneration = UUID()
     private var authContinuation: CheckedContinuation<Void, Error>?
     private var intentionalClose = false
+    private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
 
     init() {
         settings = AppSettings.load()
@@ -139,23 +140,33 @@ final class HomecamModel: ObservableObject {
         guard canCall, let client else { return }
         let robot = settings.robotUID.trimmingCharacters(in: .whitespaces)
         let room = CallSignaling.roomName()
+        let strategy = MediaStrategy.at(settings.strategy)
         currentRoom = room
         phase = .calling
         UIApplication.shared.isIdleTimerDisabled = true
         ensureMediaSession()
-        // The robot never leaves the homecam screen on its own. After a crash or a
-        // force-quit it stays "busy", and the next call only earns HOMECAM_BUSY.
-        // Send one hangup first, then call.
-        client.emit(event: "hangup", args: [robot, room])
-        signalNote = "房间 \(room)。先清掉残留会话，1 秒后呼叫…"
-        log("呼叫前先挂断一次，清掉机器人可能残留的会话", .info)
-        Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 1_000_000_000)
-            guard let self, self.phase == .calling, let socket = self.client else { return }
-            let extra = CallSignaling.extraJSON(style: self.settings.callStyle, cusId: self.cusId, robotUID: robot)
-            socket.emit(event: "call", args: [robot, room, extra, NSNull()])
-            self.signalNote = "房间 \(room)。假云端应把 gcm_action=rtc_phone_call 推给机器人。"
+        log("本次策略 \(strategy.title)：\(strategy.detail)", .info)
+        // The robot may blacklist a caller right after a hangup, so the pre-call
+        // hangup is a switch, not a default.
+        if settings.hangupBeforeCall {
+            client.emit(event: "hangup", args: [robot, room])
+            signalNote = "房间 \(room)。先清掉残留会话，1 秒后呼叫…"
+            log("呼叫前先挂断一次（开关已开）", .info)
+            Task { [weak self] in
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                guard let self, self.phase == .calling, let socket = self.client else { return }
+                self.emitCall(on: socket, robot: robot, room: room)
+                self.signalNote = "房间 \(room)。假云端应把 gcm_action=rtc_phone_call 推给机器人。"
+            }
+        } else {
+            emitCall(on: client, robot: robot, room: room)
+            signalNote = "房间 \(room)。假云端应把 gcm_action=rtc_phone_call 推给机器人。"
         }
+    }
+
+    private func emitCall(on socket: EngineIO3Client, robot: String, room: String) {
+        let extra = CallSignaling.extraJSON(style: settings.callStyle, cusId: cusId, robotUID: robot)
+        socket.emit(event: "call", args: [robot, room, extra, NSNull()])
     }
 
     func hangup() {
@@ -200,7 +211,21 @@ final class HomecamModel: ObservableObject {
 
     func noteBackground() {
         guard isInCall else { return }
-        log("App 不在前台，Socket.IO 可能被系统挂起。Phase 1 请保持前台。", .error)
+        log("App 不在前台，已申请后台时间尽量保住连接（约 30 秒）", .error)
+        guard backgroundTask == .invalid else { return }
+        backgroundTask = UIApplication.shared.beginBackgroundTask { [weak self] in
+            Task { @MainActor in self?.endBackgroundTask() }
+        }
+    }
+
+    func noteForeground() {
+        endBackgroundTask()
+    }
+
+    private func endBackgroundTask() {
+        guard backgroundTask != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(backgroundTask)
+        backgroundTask = .invalid
     }
 
     private func sendHangup() {
@@ -391,7 +416,10 @@ final class HomecamModel: ObservableObject {
 
     private func ensureMediaSession() {
         guard mediaSession == nil else { return }
-        let session = HomecamMediaSession()
+        let session = HomecamMediaSession(
+            strategy: MediaStrategy.at(settings.strategy),
+            useStun: settings.useStun
+        )
         session.onSend = { [weak self] payload in
             Task { @MainActor in
                 self?.client?.emit(event: "send_msg", args: [payload])

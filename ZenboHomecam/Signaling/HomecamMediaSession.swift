@@ -17,6 +17,15 @@ final class HomecamMediaSession: NSObject {
     var onVideoTrack: ((RTCVideoTrack?) -> Void)?
     var onDataChannelOpen: ((Bool) -> Void)?
 
+    private let strategy: MediaStrategy
+    private let useStun: Bool
+
+    init(strategy: MediaStrategy, useStun: Bool) {
+        self.strategy = strategy
+        self.useStun = useStun
+        super.init()
+    }
+
     private var factory: RTCPeerConnectionFactory?
     private var peerConnection: RTCPeerConnection?
     private var localChannel: RTCDataChannel?
@@ -110,7 +119,7 @@ final class HomecamMediaSession: NSObject {
         config.rtcpMuxPolicy = .require
         config.bundlePolicy = .maxBundle
         config.continualGatheringPolicy = .gatherContinually
-        config.iceServers = [RTCIceServer(urlStrings: [stunURL])]
+        config.iceServers = useStun ? [RTCIceServer(urlStrings: [stunURL])] : []
 
         let constraints = RTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: nil)
         guard let pc = factory.peerConnection(with: config, constraints: constraints, delegate: self) else {
@@ -120,15 +129,20 @@ final class HomecamMediaSession: NSObject {
         }
         peerConnection = pc
 
-        let audioSource = factory.audioSource(with: nil)
-        let audioTrack = factory.audioTrack(with: audioSource, trackId: "ARDAMSa0")
-        let videoSource = factory.videoSource()
-        let localVideo = factory.videoTrack(with: videoSource, trackId: "ARDAMSv0")
         let stream = factory.mediaStream(withStreamId: "ARDAMS")
-        stream.addAudioTrack(audioTrack)
-        stream.addVideoTrack(localVideo)
+        if strategy.includeAudio {
+            let audioSource = factory.audioSource(with: nil)
+            let audioTrack = factory.audioTrack(with: audioSource, trackId: "ARDAMSa0")
+            stream.addAudioTrack(audioTrack)
+        }
+        if strategy.includeVideo {
+            let videoSource = factory.videoSource()
+            let localVideo = factory.videoTrack(with: videoSource, trackId: "ARDAMSv0")
+            stream.addVideoTrack(localVideo)
+        }
         pc.add(stream)
         localStream = stream
+        onLog?("策略 \(strategy.title)：音频 \(strategy.includeAudio ? "开" : "关")，视频 \(strategy.includeVideo ? "开" : "关")，数据段 \(strategy.legacyData ? "老写法" : "新写法")")
 
         let audioSession = RTCAudioSession.sharedInstance()
         audioSession.useManualAudio = false
@@ -137,8 +151,9 @@ final class HomecamMediaSession: NSObject {
         // The official app is always the caller and offers right away; the robot
         // waits for that offer and answers. Keep a short wait so a robot that
         // offers first can still be answered.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + strategy.offerDelay) { [weak self] in
             guard let self, self.peerConnection === pc, !self.answeringRemoteOffer else { return }
+            self.onLog?("本机发起（等待 \(String(format: "%.2f", self.strategy.offerDelay)) 秒后）")
             self.createAndSendOffer(pc)
         }
     }
@@ -146,13 +161,17 @@ final class HomecamMediaSession: NSObject {
     private func createAndSendOffer(_ pc: RTCPeerConnection) {
         // Only the offerer may create the channel. When the robot offers, it
         // brings its own `sdk_user` channel and we adopt it in didOpen.
-        let channelConfig = RTCDataChannelConfiguration()
-        channelConfig.isOrdered = true
-        channelConfig.channelId = 1
-        if let channel = pc.dataChannel(forLabel: dataChannelLabel, configuration: channelConfig) {
-            channel.delegate = self
-            localChannel = channel
-            onLog?("已创建数据通道 \(dataChannelLabel) id=1")
+        if strategy.includeData {
+            let channelConfig = RTCDataChannelConfiguration()
+            channelConfig.isOrdered = true
+            channelConfig.channelId = 1
+            if let channel = pc.dataChannel(forLabel: dataChannelLabel, configuration: channelConfig) {
+                channel.delegate = self
+                localChannel = channel
+                onLog?("已创建数据通道 \(dataChannelLabel) id=1")
+            }
+        } else {
+            onLog?("本次策略不带数据通道")
         }
         let offerConstraints = RTCMediaConstraints(
             mandatoryConstraints: [
@@ -176,7 +195,7 @@ final class HomecamMediaSession: NSObject {
                     self.onLog?("创建 offer 没有 SDP")
                     return
                 }
-                let aligned = PlanBOfferAligner.align(sdp.sdp)
+                let aligned = PlanBOfferAligner.align(sdp.sdp, legacyData: self.strategy.legacyData)
                 if aligned.changed {
                     self.onLog?("Plan B offer 已改写成 BUNDLE audio video data")
                 } else {
@@ -777,7 +796,7 @@ enum PlanBOfferAligner {
         var changed: Bool
     }
 
-    static func align(_ sdp: String) -> Result {
+    static func align(_ sdp: String, legacyData: Bool = true) -> Result {
         let normalized = sdp.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
         var lines = normalized.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
         if lines.last?.isEmpty == true { lines.removeLast() }
@@ -801,7 +820,7 @@ enum PlanBOfferAligner {
 
         let rank = ["audio": 0, "video": 1, "data": 2, "other": 3]
         let sorted = sections.sorted { rank[kind($0), default: 3] < rank[kind($1), default: 3] }
-        let aligned = sorted.map { legacyDataSection(withOfficialMid($0)) }
+        let aligned = sorted.map { legacyData ? legacyDataSection(withOfficialMid($0)) : withOfficialMid($0) }
         let names = aligned.map(kind).filter { $0 != "other" }
         var newSession: [String] = []
         var sawBundle = false

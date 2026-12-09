@@ -13,14 +13,25 @@ struct CallScreen: View {
 
     var body: some View {
         GeometryReader { geo in
-            let pad = min(geo.size.width * 0.30, geo.size.height * 0.62)
+            let pad = min(geo.size.height * 0.34, geo.size.width * 0.17)
             ZStack {
-                Color.black
+                Color.black.ignoresSafeArea()
                 RobotVideoView(track: model.remoteVideoTrack)
+                    .ignoresSafeArea()
                 if model.remoteVideoTrack == nil {
                     ProgressView()
                         .tint(accent)
                 }
+                VStack(spacing: 0) {
+                    LinearGradient(colors: [.black.opacity(0.55), .clear],
+                                   startPoint: .top, endPoint: .bottom)
+                        .frame(height: 96)
+                    Spacer(minLength: 0)
+                    LinearGradient(colors: [.clear, .black.opacity(0.55)],
+                                   startPoint: .top, endPoint: .bottom)
+                        .frame(height: 96)
+                }
+                .allowsHitTesting(false)
                 VStack(spacing: 0) {
                     topBar
                     Spacer(minLength: 0)
@@ -29,15 +40,16 @@ struct CallScreen: View {
                         Spacer(minLength: 0)
                         headPad(size: pad)
                     }
-                    .padding(.horizontal, geo.size.width * 0.035)
+                    .padding(.horizontal, geo.size.width * 0.03)
                     Spacer(minLength: 0)
                     bottomBar
                 }
-                .padding(.vertical, 8)
+                .padding(.vertical, 6)
             }
         }
         .background(Color.black)
-        .ignoresSafeArea()
+        .onAppear { Orientation.lock(.landscape) }
+        .onDisappear { Orientation.lock(.allButUpsideDown) }
         .sheet(isPresented: $showLog) {
             NavigationStack {
                 LogPane(lines: model.logs)
@@ -202,6 +214,17 @@ struct CallScreen: View {
     }
 }
 
+/// The official remote-control page is landscape only. Rotate into landscape
+/// while the call screen is up, and restore afterwards.
+enum Orientation {
+    static func lock(_ mask: UIInterfaceOrientationMask) {
+        guard let scene = UIApplication.shared.connectedScenes
+            .compactMap({ $0 as? UIWindowScene })
+            .first else { return }
+        scene.requestGeometryUpdate(.iOS(interfaceOrientations: mask))
+    }
+}
+
 enum PadDirection: String, CaseIterable, Hashable {
     case up, down, left, right
 
@@ -241,8 +264,10 @@ struct RoundPad: View {
             Circle()
                 .fill(Color(white: 0.28))
             Circle()
+                .stroke(Color.white.opacity(0.07), lineWidth: 2)
+            Circle()
                 .fill(accent)
-                .frame(width: size * 0.44, height: size * 0.44)
+                .frame(width: size * 0.42, height: size * 0.42)
                 .overlay(
                     Image(systemName: centerIcon)
                         .font(.system(size: size * 0.15, weight: .semibold))
