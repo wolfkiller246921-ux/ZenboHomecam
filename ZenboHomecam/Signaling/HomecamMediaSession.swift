@@ -130,6 +130,26 @@ final class HomecamMediaSession: NSObject {
         pc.add(stream)
         localStream = stream
 
+        let audioSession = RTCAudioSession.sharedInstance()
+        audioSession.useManualAudio = false
+        audioSession.isAudioEnabled = true
+
+        // The robot offers on its own right after `receive_call`, and it only
+        // trickles ICE candidates when it is the offerer. Measured 2026-12-09:
+        // when it answered our offer it sent an SDP with `m=application 0`
+        // (data channel rejected) and no candidates at all, so nothing could
+        // connect. Wait long enough for its own offer; only offer if it stays
+        // quiet.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) { [weak self] in
+            guard let self, self.peerConnection === pc, !self.answeringRemoteOffer else { return }
+            self.onLog?("3 秒内没等到机器人的请求，本机先发 offer")
+            self.createAndSendOffer(pc)
+        }
+    }
+
+    private func createAndSendOffer(_ pc: RTCPeerConnection) {
+        // Only the offerer may create the channel. When the robot offers, it
+        // brings its own `sdk_user` channel and we adopt it in didOpen.
         let channelConfig = RTCDataChannelConfiguration()
         channelConfig.isOrdered = true
         channelConfig.channelId = 1
@@ -138,21 +158,6 @@ final class HomecamMediaSession: NSObject {
             localChannel = channel
             onLog?("已创建数据通道 \(dataChannelLabel) id=1")
         }
-
-        let audioSession = RTCAudioSession.sharedInstance()
-        audioSession.useManualAudio = false
-        audioSession.isAudioEnabled = true
-
-        // The robot sends its own offer right after `receive_call` (measured:
-        // same second, before any SDP from us). Wait a moment so we can answer
-        // it instead of colliding with it; if nothing arrives, offer ourselves.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
-            guard let self, self.peerConnection === pc, !self.answeringRemoteOffer else { return }
-            self.createAndSendOffer(pc)
-        }
-    }
-
-    private func createAndSendOffer(_ pc: RTCPeerConnection) {
         let offerConstraints = RTCMediaConstraints(
             mandatoryConstraints: [
                 "OfferToReceiveAudio": "true",
