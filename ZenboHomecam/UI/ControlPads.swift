@@ -269,42 +269,62 @@ struct CallScreen: View {
     // MARK: - Bottom
 
     private var bottomBar: some View {
-        HStack(spacing: 12) {
-            Button {
-                model.takePicture()
-            } label: {
-                Image(systemName: "camera.fill")
-                    .font(.title3)
+        VStack(spacing: 8) {
+            if let notice = model.robotNotice {
+                Text(notice)
+                    .font(.footnote.weight(.semibold))
                     .foregroundStyle(.white)
-                    .frame(width: 64, height: 52)
-                    .background(Color(white: 0.22), in: Capsule())
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .background(Color.black.opacity(0.65), in: Capsule())
+                    .overlay(Capsule().stroke(Color.orange.opacity(0.8), lineWidth: 1))
             }
-            Button {
-                model.toggleSpeaker()
-            } label: {
-                Image(systemName: model.speakerOn ? "speaker.wave.2.fill" : "speaker.slash.fill")
-                    .font(.title3)
-                    .foregroundStyle(model.speakerOn ? accent : .white)
-                    .frame(width: 64, height: 52)
-                    .background(Color(white: 0.22), in: Capsule())
-            }
-            Text(statusText)
-                .font(.caption)
-                .foregroundStyle(.white.opacity(0.75))
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .lineLimit(1)
-            Button {
-                model.hangup()
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: "phone.down.fill")
-                    Text("挂断")
-                        .font(.subheadline.weight(.semibold))
+            HStack(spacing: 12) {
+                Button {
+                    model.takePicture()
+                } label: {
+                    Image(systemName: "camera.fill")
+                        .font(.title3)
+                        .foregroundStyle(.white)
+                        .frame(width: 60, height: 50)
+                        .background(Color(white: 0.22), in: Capsule())
                 }
-                .foregroundStyle(.white)
-                .padding(.horizontal, 20)
-                .padding(.vertical, 14)
-                .background(Color(red: 0.78, green: 0.18, blue: 0.16), in: Capsule())
+                Button {
+                    model.toggleSpeaker()
+                } label: {
+                    Image(systemName: model.speakerOn ? "speaker.wave.2.fill" : "speaker.slash.fill")
+                        .font(.title3)
+                        .foregroundStyle(model.speakerOn ? accent : .white)
+                        .frame(width: 60, height: 50)
+                        .background(Color(white: 0.22), in: Capsule())
+                }
+                Button {
+                    model.toggleFastMove()
+                } label: {
+                    Image(systemName: model.fastMove ? "hare.fill" : "tortoise.fill")
+                        .font(.title3)
+                        .foregroundStyle(model.fastMove ? accent : .white)
+                        .frame(width: 60, height: 50)
+                        .background(Color(white: 0.22), in: Capsule())
+                }
+                Text(statusText)
+                    .font(.caption)
+                    .foregroundStyle(.white.opacity(0.75))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .lineLimit(1)
+                Button {
+                    model.hangup()
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "phone.down.fill")
+                        Text("挂断")
+                            .font(.subheadline.weight(.semibold))
+                    }
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 13)
+                    .background(Color(red: 0.78, green: 0.18, blue: 0.16), in: Capsule())
+                }
             }
         }
         .padding(.horizontal, 14)
@@ -313,7 +333,8 @@ struct CallScreen: View {
     private var statusText: String {
         var parts: [String] = []
         parts.append(model.dataChannelReady ? "已遥控" : "正在连接")
-        parts.append(model.speakerOn ? "喇叭开" : "静音")
+        parts.append(model.speakerOn ? "声音开" : "静音")
+        parts.append(model.fastMove ? "快" : "慢")
         return parts.joined(separator: " · ")
     }
 }

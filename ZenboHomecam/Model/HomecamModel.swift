@@ -40,8 +40,12 @@ final class HomecamModel: ObservableObject {
     @Published var currentRoom: String?
     @Published var remoteVideoTrack: RTCVideoTrack?
     @Published var dataChannelReady = false
-    @Published var fastMove = false
+    @Published var fastMove = true
     @Published var speakerOn = false
+    /// Set when the robot reports `status_battery_charging`. The official app
+    /// refuses to drive then and shows 充电中无法移动.
+    @Published var robotCharging = false
+    @Published var robotNotice: String?
 
     private var client: EngineIO3Client?
     private var mediaSession: HomecamMediaSession?
@@ -175,6 +179,8 @@ final class HomecamModel: ObservableObject {
         closeMedia()
         currentRoom = nil
         speakerOn = false
+        robotCharging = false
+        robotNotice = nil
         UIApplication.shared.isIdleTimerDisabled = false
         if phase != .idle && !phase.isFailed {
             phase = client == nil ? .idle : .authenticated
@@ -195,9 +201,15 @@ final class HomecamModel: ObservableObject {
         mediaSession?.sendCommand(DataChannelCommands.wrapped(key, velocity: velocity))
     }
 
-    /// Joystick drive: the stick decides the speed by how far it is pushed.
+    /// Joystick drive: the stick decides the speed by how far it is pushed,
+    /// unless the tortoise button caps it.
     func drive(_ key: String, slow: DataChannelCommands.Velocity, fast: DataChannelCommands.Velocity, fastMode: Bool) {
-        mediaSession?.sendCommand(DataChannelCommands.wrapped(key, velocity: fastMode ? fast : slow))
+        guard !robotCharging else {
+            log("充电中，未发送 \(key)", .error)
+            return
+        }
+        let useFast = fastMode && fastMove
+        mediaSession?.sendCommand(DataChannelCommands.wrapped(key, velocity: useFast ? fast : slow))
     }
 
     func releaseMove() {
@@ -473,7 +485,33 @@ final class HomecamModel: ObservableObject {
                 }
             }
         }
+        session.onStatus = { [weak self] text in
+            Task { @MainActor in
+                self?.handleRobotStatus(text)
+            }
+        }
         mediaSession = session
+    }
+
+    /// The robot reports charging over the data channel, and the official app
+    /// blocks movement while it is plugged in.
+    private func handleRobotStatus(_ text: String) {
+        if text.contains("status_battery_charging") {
+            robotCharging = true
+            robotNotice = "Zenbo 正在充电，无法移动"
+            log("机器人报告：正在充电，已禁止行走", .error)
+        } else if text.contains("STATUS_NO_CHARGE") {
+            robotCharging = false
+            robotNotice = nil
+            log("机器人报告：已拔掉充电", .info)
+        } else if text.contains("STATUS_BATTERY_CHARGING_BY_DOCKING") {
+            robotCharging = true
+            robotNotice = "Zenbo 正在充电座上，无法移动"
+            log("机器人报告：在充电座上", .error)
+        } else if text.contains("obstacle_warning_for_control") {
+            robotNotice = "前方有障碍"
+            log("机器人报告：前方有障碍", .error)
+        }
     }
 
     private func closeMedia() {

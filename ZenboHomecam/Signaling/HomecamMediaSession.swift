@@ -16,6 +16,10 @@ final class HomecamMediaSession: NSObject {
     var onLog: ((String) -> Void)?
     var onVideoTrack: ((RTCVideoTrack?) -> Void)?
     var onDataChannelOpen: ((Bool) -> Void)?
+    /// Status strings the robot pushes over the data channel, e.g.
+    /// `status_battery_charging`, `STATUS_NO_CHARGE`,
+    /// `obstacle_warning_for_control`.
+    var onStatus: ((String) -> Void)?
 
     private let strategy: MediaStrategy
     private let useStun: Bool
@@ -32,6 +36,7 @@ final class HomecamMediaSession: NSObject {
     private var remoteChannel: RTCDataChannel?
     private var videoTrack: RTCVideoTrack?
     private var remoteAudioTrack: RTCAudioTrack?
+    private var localAudioTrack: RTCAudioTrack?
     private var localStream: RTCMediaStream?
     private var started = false
     private var localOfferSet = false
@@ -136,6 +141,8 @@ final class HomecamMediaSession: NSObject {
         if strategy.includeAudio {
             let audioSource = factory.audioSource(with: nil)
             let audioTrack = factory.audioTrack(with: audioSource, trackId: "ARDAMSa0")
+            audioTrack.isEnabled = speakerOn
+            localAudioTrack = audioTrack
             stream.addAudioTrack(audioTrack)
         }
         if strategy.includeVideo {
@@ -403,7 +410,7 @@ final class HomecamMediaSession: NSObject {
         ])
         emitOrdered([
             ("type", .string("audio_media_status")),
-            ("enable", .bool(true)),
+            ("enable", .bool(speakerOn)),
         ])
         onLog?("已发送 offer")
         logSummary()
@@ -538,17 +545,20 @@ final class HomecamMediaSession: NSObject {
         }
     }
 
-    /// The official app starts muted and only opens the speaker when asked.
+    /// One switch silences both ways, the way the official app behaves: stop
+    /// playing the robot, stop sending our microphone, and tell the robot so it
+    /// can drop the call audio too.
     func setSpeaker(_ on: Bool) {
         onMain { [weak self] in
             guard let self else { return }
             self.speakerOn = on
             self.remoteAudioTrack?.isEnabled = on
-            if let track = self.remoteAudioTrack {
-                self.onLog?("喇叭 \(on ? "开" : "关")（远端音频轨）")
-            } else {
-                self.onLog?("喇叭 \(on ? "开" : "关")：还没接到远端音频轨")
-            }
+            self.localAudioTrack?.isEnabled = on
+            self.emitOrdered([
+                ("type", .string("audio_media_status")),
+                ("enable", .bool(on)),
+            ])
+            self.onLog?("声音 \(on ? "开" : "关")：本机麦克风与机器人声音同时\(on ? "恢复" : "静音")")
         }
     }
 
@@ -670,6 +680,7 @@ extension HomecamMediaSession: RTCDataChannelDelegate {
                 self.sendData(DataChannelCommands.Heartbeat.response, logSend: false)
             } else {
                 self.onLog?("DC ← \(text.prefix(80))")
+                self.onStatus?(text)
             }
         }
     }
