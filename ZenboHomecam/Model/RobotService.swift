@@ -417,6 +417,9 @@ final class RobotService: ObservableObject {
         heartbeatTask?.cancel()
         heartbeatTask = nil
         guard let api else { return }
+        // Wait out the tail of the call audio before handing the microphone back
+        // to the wake word, otherwise the robot wakes itself and sits listening.
+        try? await Task.sleep(nanoseconds: 3_000_000_000)
         _ = try? await api.get("/voicegate", query: ["on": "1"])
     }
 

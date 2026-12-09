@@ -1,10 +1,5 @@
-Show video stats so a laggy picture stops being a guess
+Hand the microphone back three seconds after the call ends
 
-The call screen now prints what the receive side actually sees, refreshed every
-two seconds: bitrate, frame rate, resolution, packets lost and the round trip
-time of the chosen candidate pair, all from WebRTC's inbound-rtp statistics.
-
-- Settings shows the robot's own load average and free memory from the new
-  /sysinfo endpoint, with a refresh button. It says so plainly when the robot's
-  APK predates the endpoint.
-- Pause and resume collapse into one button that follows the current state.
+Restoring the wake word the instant the call screen closes made the robot wake
+itself on the tail of the call audio and sit in the listening state. Waiting
+three seconds first lets that audio drain.
