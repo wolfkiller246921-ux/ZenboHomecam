@@ -98,10 +98,32 @@ struct VideoTab: View {
                 }
 
                 Section {
-                    Text("B 站登录态存在机器人上。第一次要登录时，用手机浏览器打开 http://\(robot.host):\(robot.port) ，在视频页扫码登录一次，之后 App 直接复用，不用再扫。")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                    if let image = robot.qrImage {
+                        Image(uiImage: image)
+                            .interpolation(.none)
+                            .resizable()
+                            .scaledToFit()
+                            .frame(width: 200, height: 200)
+                            .frame(maxWidth: .infinity)
+                    }
+                    Button("扫码登录 B 站") {
+                        Task { await robot.startQrLogin() }
+                    }
+                    if !robot.qrMessage.isEmpty {
+                        Text(robot.qrMessage)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    if robot.biliLoggedIn {
+                        Label("已登录", systemImage: "checkmark.seal.fill")
+                            .foregroundStyle(.green)
+                    }
+                } header: {
+                    Text("B 站登录")
+                } footer: {
+                    Text("登录态保存在机器人上，登录一次以后不用再扫。Cookie 过期时这里会提示重新扫码。")
                 }
+
             }
             .navigationTitle("视频")
             .navigationBarTitleDisplayMode(.inline)

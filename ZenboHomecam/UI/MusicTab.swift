@@ -2,12 +2,22 @@ import SwiftUI
 
 struct MusicTab: View {
     @EnvironmentObject private var robot: RobotService
-    @State private var dragging = false
+
+    private let sources: [(String, String)] = [
+        ("auto", "自动"),
+        ("local", "本机"),
+        ("nas", "NAS"),
+        ("netease", "网络"),
+    ]
+
+    private let shortcuts = ["儿歌", "热歌", "经典", "轻音乐", "英文", "钢琴"]
 
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
                 searchBar
+                sourcePicker
+                shortcutRow
                 if !robot.lastError.isEmpty {
                     Text(robot.lastError)
                         .font(.caption)
@@ -21,11 +31,9 @@ struct MusicTab: View {
             }
             .navigationTitle("音乐")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Toggle("机器人放", isOn: $robot.playOnRobot)
-                        .toggleStyle(.button)
-                        .font(.caption)
+            .task {
+                if !robot.searched {
+                    await robot.search()
                 }
             }
         }
@@ -33,7 +41,7 @@ struct MusicTab: View {
 
     private var searchBar: some View {
         HStack(spacing: 8) {
-            TextField("歌名、歌手或“儿歌/热歌”", text: $robot.query)
+            TextField("歌名、歌手，或“儿歌 / 热歌”", text: $robot.query)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .padding(10)
@@ -50,7 +58,46 @@ struct MusicTab: View {
             .disabled(robot.loadingSongs)
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 8)
+        .padding(.top, 8)
+    }
+
+    private var sourcePicker: some View {
+        Picker("来源", selection: Binding(
+            get: { robot.musicSource },
+            set: { value in
+                robot.musicSource = value
+                Task { await robot.search() }
+            }
+        )) {
+            ForEach(sources.indices, id: \.self) { index in
+                Text(sources[index].1).tag(sources[index].0)
+            }
+        }
+        .pickerStyle(.segmented)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 6)
+    }
+
+    private var shortcutRow: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(shortcuts, id: \.self) { word in
+                    Button {
+                        robot.query = word
+                        Task { await robot.search() }
+                    } label: {
+                        Text(word)
+                            .font(.caption)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .background(Color(.secondarySystemBackground), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 14)
+        }
+        .padding(.bottom, 6)
     }
 
     private var list: some View {
@@ -63,7 +110,7 @@ struct MusicTab: View {
                         Text(song.title)
                             .font(.subheadline)
                             .lineLimit(1)
-                        Text(song.artist.isEmpty ? song.source : song.artist)
+                        Text(subtitle(song))
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
@@ -80,6 +127,13 @@ struct MusicTab: View {
         .listStyle(.plain)
     }
 
+    private func subtitle(_ song: Song) -> String {
+        var parts: [String] = []
+        if !song.artist.isEmpty { parts.append(song.artist) }
+        parts.append(song.local ? "机器人本机" : (song.source == "nas" ? "NAS 曲库" : "网络"))
+        return parts.joined(separator: " · ")
+    }
+
     private var playerBar: some View {
         VStack(spacing: 6) {
             HStack {
@@ -87,7 +141,7 @@ struct MusicTab: View {
                     Text(robot.nowTitle.isEmpty ? "没有在放" : robot.nowTitle)
                         .font(.subheadline.weight(.semibold))
                         .lineLimit(1)
-                    Text(robot.nowArtist)
+                    Text(robot.preparing ? "正在准备…" : robot.nowArtist)
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
@@ -104,13 +158,12 @@ struct MusicTab: View {
                 ),
                 in: 0...Double(max(robot.durationMs, 1)),
                 onEditingChanged: { editing in
-                    dragging = editing
                     if !editing {
                         Task { await robot.seek(toMilliseconds: robot.positionMs) }
                     }
                 }
             )
-            HStack(spacing: 18) {
+            HStack(spacing: 16) {
                 Button { Task { await robot.previous() } } label: {
                     Image(systemName: "backward.fill")
                 }
@@ -127,12 +180,20 @@ struct MusicTab: View {
                 Spacer()
                 HStack(spacing: 6) {
                     Image(systemName: "speaker.fill").font(.caption)
-                    Stepper("\(robot.musicVolume)", value: Binding(
-                        get: { robot.musicVolume },
-                        set: { value in Task { await robot.setMusicVolume(value) } }
-                    ), in: 0...max(robot.volumeMax, 1))
-                    .labelsHidden()
-                    Text("\(robot.musicVolume)/\(robot.volumeMax)")
+                    Slider(
+                        value: Binding(
+                            get: { Double(robot.robotVolume) },
+                            set: { robot.robotVolume = Int($0) }
+                        ),
+                        in: 0...Double(max(robot.volumeMax, 1)),
+                        onEditingChanged: { editing in
+                            if !editing {
+                                Task { await robot.setRobotVolume(robot.robotVolume) }
+                            }
+                        }
+                    )
+                    .frame(width: 110)
+                    Text("\(robot.robotVolume)")
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(.secondary)
                 }

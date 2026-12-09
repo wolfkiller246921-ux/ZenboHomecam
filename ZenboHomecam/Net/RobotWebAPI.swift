@@ -11,17 +11,22 @@ struct Song: Identifiable, Equatable {
     let title: String
     let artist: String
     let url: String
+    /// Robot-local files have no URL: they are opened by MediaStore id through
+    /// `/mplaylocal`, not through `/mplay`.
+    let local: Bool
     let source: String
 
     static func from(_ object: [String: Any]) -> Song? {
         let url = object["url"] as? String ?? ""
-        guard !url.isEmpty else { return nil }
+        let local = object["local"] as? Bool ?? false
+        guard !url.isEmpty || local else { return nil }
         let rawId = object["id"].map { String(describing: $0) } ?? url
         return Song(
             id: rawId,
             title: object["title"] as? String ?? "未知曲目",
             artist: object["artist"] as? String ?? "",
             url: url,
+            local: local,
             source: object["source"] as? String ?? ""
         )
     }

@@ -1,5 +1,7 @@
 import AVFoundation
+import CoreImage
 import Foundation
+import UIKit
 
 /// Shared state for the music, video and settings tabs.
 ///
@@ -28,11 +30,18 @@ final class RobotService: ObservableObject {
     @Published var nowArtist = ""
     @Published var playing = false
     @Published var paused = false
+    @Published var preparing = false
     @Published var positionMs = 0
     @Published var durationMs = 0
-    @Published var musicVolume = 0
-    @Published var volumeMax = 15
     @Published var playOnRobot = true
+    @Published var searched = false
+    /// auto = 本机 → 曲库 → 网易；也可以强制 local / nas / netease。
+    @Published var musicSource = "auto"
+
+    /// Robot media volume, 0...volumeMax. One slider drives the robot's own
+    /// STREAM_MUSIC level, and the video player is kept at the same percentage.
+    @Published var robotVolume = 0
+    @Published var volumeMax = 15
 
     // Video
     @Published var videoLink = ""
@@ -41,9 +50,13 @@ final class RobotService: ObservableObject {
     @Published var videoPlaying = false
     @Published var videoPos = 0.0
     @Published var videoDur = 0.0
-    @Published var videoVolume = 100
     @Published var quality = 0
     @Published var qualityName = ""
+
+    // Bilibili login
+    @Published var qrImage: UIImage?
+    @Published var qrMessage = ""
+    @Published var biliLoggedIn = false
 
     // Status and settings
     @Published var robotVersion = ""
@@ -56,6 +69,7 @@ final class RobotService: ObservableObject {
 
     private var api: RobotWebAPI?
     private var pollTask: Task<Void, Never>?
+    private var qrTask: Task<Void, Never>?
     private let player = AVPlayer()
 
     init() {
@@ -117,10 +131,6 @@ final class RobotService: ObservableObject {
         if let cfg = try? await api.get("/cfg") {
             nasBase = cfg["nas"] as? String ?? nasBase
         }
-        if let status = try? await api.get("/status") {
-            videoVolume = (status["vol"] as? Int) ?? videoVolume
-            qualityName = status["qnName"] as? String ?? qualityName
-        }
     }
 
     // MARK: - Music
@@ -128,15 +138,19 @@ final class RobotService: ObservableObject {
     func search() async {
         guard let api, connected else { return }
         loadingSongs = true
+        searched = true
         defer { loadingSongs = false }
         do {
-            let result = try await api.get("/mlist", query: ["q": query, "limit": "40"])
+            let result = try await api.get(
+                "/mlist",
+                query: ["q": query, "src": musicSource, "n": "40"]
+            )
             let raw = result["items"] as? [[String: Any]] ?? []
             songs = raw.compactMap { Song.from($0) }
             if songs.isEmpty {
                 lastError = (result["nasOk"] as? Bool == false)
                     ? "曲库没连上：电脑上的音乐中转没开（\(nasBase)）"
-                    : "没找到歌"
+                    : "没找到歌，换个词试试"
             } else {
                 lastError = ""
             }
@@ -152,53 +166,55 @@ final class RobotService: ObservableObject {
         nowArtist = stat["artist"] as? String ?? ""
         playing = stat["playing"] as? Bool ?? false
         paused = stat["paused"] as? Bool ?? false
+        preparing = stat["preparing"] as? Bool ?? false
         positionMs = stat["pos"] as? Int ?? 0
         durationMs = stat["dur"] as? Int ?? 0
-        musicVolume = stat["vol"] as? Int ?? musicVolume
+        robotVolume = stat["vol"] as? Int ?? robotVolume
         volumeMax = stat["volMax"] as? Int ?? volumeMax
+        let error = stat["err"] as? String ?? ""
+        if !error.isEmpty {
+            lastError = error
+        }
     }
 
     func play(_ song: Song) async {
-        if playOnRobot {
-            guard let api else { return }
+        guard let api else { return }
+        if song.local {
+            // Local files sit in the robot's MediaStore; only the robot opens them.
+            _ = try? await api.post(
+                "/mplaylocal",
+                query: ["id": song.id, "t": song.title],
+                form: ["id": song.id, "t": song.title]
+            )
+        } else if playOnRobot {
             _ = try? await api.post(
                 "/mplay",
                 query: ["url": song.url, "t": song.title],
                 form: ["url": song.url, "t": song.title]
             )
-            nowTitle = song.title
-            nowArtist = song.artist
-        } else {
-            player.replaceCurrentItem(with: AVPlayerItem(url: URL(string: song.url) ?? URL(string: "about:blank")!))
+        } else if let url = URL(string: song.url) {
+            player.replaceCurrentItem(with: AVPlayerItem(url: url))
             player.play()
-            nowTitle = song.title
-            nowArtist = song.artist
         }
+        nowTitle = song.title
+        nowArtist = song.artist
         await refreshMusic()
     }
 
     func togglePause() async {
-        if playOnRobot {
-            guard let api else { return }
-            _ = try? await api.get("/mpause")
-            await refreshMusic()
-        } else {
-            if player.timeControlStatus == .playing {
-                player.pause()
-            } else {
-                player.play()
-            }
-        }
+        guard let api else { return }
+        _ = try? await api.get("/mpause")
+        await refreshMusic()
     }
 
     func next() async {
-        guard let api, playOnRobot else { return }
+        guard let api else { return }
         _ = try? await api.get("/mnext")
         await refreshMusic()
     }
 
     func previous() async {
-        guard let api, playOnRobot else { return }
+        guard let api else { return }
         _ = try? await api.get("/mprev")
         await refreshMusic()
     }
@@ -213,17 +229,21 @@ final class RobotService: ObservableObject {
         }
     }
 
-    func setMusicVolume(_ value: Int) async {
-        guard let api else { return }
-        musicVolume = value
-        _ = try? await api.post("/mvol", form: ["n": String(value)])
-    }
-
     func stopMusic() async {
         guard let api else { return }
         _ = try? await api.post("/mstop")
         player.pause()
         await refreshMusic()
+    }
+
+    /// One control for the robot's own media volume. The video player has a
+    /// 0...100 scale of its own, so it follows the same percentage.
+    func setRobotVolume(_ value: Int) async {
+        guard let api else { return }
+        robotVolume = value
+        _ = try? await api.post("/mvol", form: ["n": String(value)])
+        let percent = Int(Double(value) / Double(max(volumeMax, 1)) * 100)
+        _ = try? await api.post("/vol", form: ["v": String(percent)])
     }
 
     // MARK: - Video
@@ -257,25 +277,68 @@ final class RobotService: ObservableObject {
         await refreshVideo()
     }
 
-    func setVideoVolume(_ value: Int) async {
-        guard let api else { return }
-        videoVolume = value
-        _ = try? await api.post("/vol", form: ["v": String(value)])
-    }
-
     func refreshVideo() async {
         guard let api, connected else { return }
         guard let status = try? await api.get("/status") else { return }
         videoTitle = status["title"] as? String ?? ""
-        videoMessage = status["msg"] as? String ?? videoMessage
-        videoPlaying = status["playing"] as? Bool ?? false
-        videoPlaying = videoPlaying && !((status["paused"] as? Bool) ?? false)
-        let pos = status["pos"] as? Int ?? 0
-        let dur = status["dur"] as? Int ?? 0
-        videoPos = Double(pos)
-        videoDur = Double(dur)
-        videoVolume = status["vol"] as? Int ?? videoVolume
+        let msg = status["msg"] as? String ?? ""
+        if !msg.isEmpty { videoMessage = msg }
+        let isPaused = status["paused"] as? Bool ?? false
+        videoPlaying = (status["playing"] as? Bool ?? false) && !isPaused
+        videoPos = Double(status["pos"] as? Int ?? 0)
+        videoDur = Double(status["dur"] as? Int ?? 0)
         qualityName = status["qnName"] as? String ?? qualityName
+    }
+
+    // MARK: - Bilibili login by QR
+
+    func startQrLogin() async {
+        guard let api else { return }
+        qrMessage = "正在取二维码…"
+        guard let result = try? await api.get("/bqr"),
+              (result["ok"] as? Bool) == true,
+              let text = result["url"] as? String else {
+            qrMessage = "取二维码失败"
+            return
+        }
+        qrImage = Self.makeQRCode(text)
+        qrMessage = "用 B 站 App 扫这个码"
+        pollQr()
+    }
+
+    private func pollQr() {
+        qrTask?.cancel()
+        qrTask = Task { [weak self] in
+            for _ in 0..<60 {
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                guard let self, let api = self.api else { return }
+                guard let result = try? await api.get("/bpoll") else { continue }
+                let state = result["state"] as? Int ?? -1
+                let msg = result["msg"] as? String ?? ""
+                if !msg.isEmpty { self.qrMessage = msg }
+                if state == 0 {
+                    self.biliLoggedIn = true
+                    self.qrImage = nil
+                    self.qrMessage = "登录成功"
+                    return
+                }
+                if state == 86038 {
+                    self.qrMessage = "二维码过期，重新点一次"
+                    return
+                }
+            }
+        }
+    }
+
+    private static func makeQRCode(_ text: String) -> UIImage? {
+        guard let filter = CIFilter(name: "CIQRCodeGenerator") else { return nil }
+        filter.setValue(Data(text.utf8), forKey: "inputMessage")
+        filter.setValue("M", forKey: "inputCorrectionLevel")
+        guard let output = filter.outputImage else { return nil }
+        let scaled = output.transformed(by: CGAffineTransform(scaleX: 8, y: 8))
+        let context = CIContext()
+        guard let cgImage = context.createCGImage(scaled, from: scaled.extent) else { return nil }
+        return UIImage(cgImage: cgImage)
     }
 
     // MARK: - Settings

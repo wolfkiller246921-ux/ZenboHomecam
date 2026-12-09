@@ -3,7 +3,6 @@ import SwiftUI
 struct HomeView: View {
     @EnvironmentObject private var model: HomecamModel
     @Environment(\.scenePhase) private var scenePhase
-    @State private var showSettings = false
 
     var body: some View {
         NavigationStack {
@@ -25,17 +24,6 @@ struct HomeView: View {
                     }
                     .disabled(model.phase == .contacting)
                 }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        showSettings = true
-                    } label: {
-                        Image(systemName: "gearshape")
-                    }
-                    .accessibilityLabel("设置")
-                }
-            }
-            .sheet(isPresented: $showSettings) {
-                SettingsView(model: model)
             }
             .onChange(of: model.settings) { _, _ in
                 model.persistSettings()

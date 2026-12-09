@@ -1,98 +1,22 @@
 import SwiftUI
 
+/// The only settings screen. Everything the old gear sheet had lives here too,
+/// so there is a single place to look.
 struct SettingsTab: View {
     @EnvironmentObject private var robot: RobotService
+    @EnvironmentObject private var homecam: HomecamModel
+
     @State private var portText = ""
     @State private var nasText = ""
 
     var body: some View {
         NavigationStack {
             Form {
-                Section {
-                    TextField("机器人 IP", text: $robot.host)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .keyboardType(.URL)
-                    TextField("端口", text: $portText)
-                        .keyboardType(.numberPad)
-                        .onChange(of: portText) { _, value in
-                            let digits = value.filter(\.isNumber)
-                            if digits != value { portText = digits }
-                            if let parsed = Int(digits), (1...65535).contains(parsed) {
-                                robot.port = parsed
-                            }
-                        }
-                    SecureField("网页密码", text: $robot.password)
-                    Button("连接机器人网页服务") {
-                        Task { await robot.connect() }
-                    }
-                    Text(robot.message)
-                        .font(.caption)
-                        .foregroundStyle(robot.connected ? .green : .secondary)
-                } header: {
-                    Text("连接")
-                } footer: {
-                    Text("音乐、视频、设置走机器人自带的 8765 服务；看家走另一套 RTC，两者互不影响。这里只连 8765，不会碰相机。")
-                }
-
-                Section("机器人状态") {
-                    LabeledContent("版本", value: robot.robotVersion.isEmpty ? "未知" : robot.robotVersion)
-                    LabeledContent("电量", value: "\(robot.battery)%")
-                    LabeledContent("充电", value: robot.charging ? "正在充电" : "未充电")
-                    LabeledContent("剩余空间", value: robot.diskFree.isEmpty ? "未知" : robot.diskFree)
-                }
-
-                Section {
-                    TextField("曲库地址", text: $nasText)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .keyboardType(.URL)
-                    Button("保存曲库地址") {
-                        Task { await robot.saveNas(nasText) }
-                    }
-                    HStack {
-                        Image(systemName: "music.note")
-                        Slider(
-                            value: Binding(
-                                get: { Double(robot.musicVolume) },
-                                set: { robot.musicVolume = Int($0) }
-                            ),
-                            in: 0...Double(max(robot.volumeMax, 1)),
-                            onEditingChanged: { editing in
-                                if !editing {
-                                    Task { await robot.setMusicVolume(robot.musicVolume) }
-                                }
-                            }
-                        )
-                        Text("\(robot.musicVolume)/\(robot.volumeMax)")
-                            .font(.caption.monospacedDigit())
-                    }
-                } header: {
-                    Text("音乐")
-                } footer: {
-                    Text("曲库地址默认是电脑上的中转 \(robot.nasBase)。中转没开时，搜歌会返回 0 首。")
-                }
-
-                Section {
-                    SecureField("新密码（至少 4 位）", text: $robot.newPassword)
-                    Button("修改网页密码") {
-                        Task { await robot.changePassword() }
-                    }
-                    .disabled(robot.newPassword.count < 4)
-                } header: {
-                    Text("安全")
-                } footer: {
-                    Text("改完以后，手机浏览器和这个 App 都要用新密码。")
-                }
-
-                Section("关于") {
-                    Text("看家：Socket.IO 信令 + WebRTC 画面，机器人系统音量受它控制。")
-                        .font(.caption)
-                    Text("音乐：机器人出声走 /mplay，手机上听走本机播放器，两种模式在音乐页右上角切换。")
-                        .font(.caption)
-                    Text("相机只归看家用。这里的所有功能都不会调用 /live、/cam 这类接口。")
-                        .font(.caption)
-                }
+                connectionSection
+                statusSection
+                homecamSection
+                musicSection
+                securitySection
             }
             .navigationTitle("设置")
             .navigationBarTitleDisplayMode(.inline)
@@ -100,9 +24,126 @@ struct SettingsTab: View {
                 portText = String(robot.port)
                 nasText = robot.nasBase
             }
-            .onChange(of: robot.nasBase) { _, value in
-                if nasText.isEmpty { nasText = value }
+            .onChange(of: robot.port) { _, value in
+                let text = String(value)
+                if portText != text { portText = text }
             }
+        }
+    }
+
+    private var connectionSection: some View {
+        Section {
+            LabeledContent("机器人 IP", value: robot.host)
+            TextField("8765 端口", text: $portText)
+                .keyboardType(.numberPad)
+                .onChange(of: portText) { _, value in
+                    let digits = value.filter(\.isNumber)
+                    if digits != value { portText = digits }
+                    if let parsed = Int(digits), (1...65535).contains(parsed) {
+                        robot.port = parsed
+                    }
+                }
+            SecureField("网页密码", text: $robot.password)
+            Button("连接 / 重连") {
+                Task { await robot.connect() }
+            }
+            Text(robot.message)
+                .font(.caption)
+                .foregroundStyle(robot.connected ? .green : .secondary)
+        } header: {
+            Text("音乐 · 视频 · 设置 的服务")
+        } footer: {
+            Text("这三页都走机器人自带的 8765 服务。看家走另一套 RTC，互不影响；这里不会调用任何相机接口。")
+        }
+    }
+
+    private var statusSection: some View {
+        Section("机器人状态") {
+            LabeledContent("版本", value: robot.robotVersion.isEmpty ? "未知" : robot.robotVersion)
+            LabeledContent("电量", value: "\(robot.battery)%")
+            LabeledContent("充电", value: robot.charging ? "正在充电" : "未充电")
+            LabeledContent("剩余空间", value: robot.diskFree.isEmpty ? "未知" : robot.diskFree)
+        }
+    }
+
+    private var homecamSection: some View {
+        Section {
+            TextField("假云端主机", text: $homecam.settings.host)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .keyboardType(.URL)
+            TextField("443", value: $homecam.settings.port, format: .number)
+                .keyboardType(.numberPad)
+            TextField("域名覆盖（可留空）", text: $homecam.settings.domainOverride)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+            Toggle("信任自签证书", isOn: $homecam.settings.trustSelfSigned)
+            TextField("机器人 ID", text: $homecam.settings.robotUID)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+            Picker("呼叫类型", selection: $homecam.settings.callStyle) {
+                ForEach(CallStyle.allCases) { style in
+                    Text(style.title).tag(style)
+                }
+            }
+        } header: {
+            Text("看家 · 假云端")
+        } footer: {
+            Text("看家的信令走这里，和上面的 8765 是两套。改完需要回看家页重新连接。")
+        }
+    }
+
+    private var musicSection: some View {
+        Section {
+            TextField("曲库地址", text: $nasText)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .keyboardType(.URL)
+            Button("保存曲库地址") {
+                Task { await robot.saveNas(nasText) }
+            }
+            HStack {
+                Image(systemName: "speaker.fill")
+                Slider(
+                    value: Binding(
+                        get: { Double(robot.robotVolume) },
+                        set: { robot.robotVolume = Int($0) }
+                    ),
+                    in: 0...Double(max(robot.volumeMax, 1)),
+                    onEditingChanged: { editing in
+                        if !editing {
+                            Task { await robot.setRobotVolume(robot.robotVolume) }
+                        }
+                    }
+                )
+                Text("\(robot.robotVolume)/\(robot.volumeMax)")
+                    .font(.caption.monospacedDigit())
+            }
+        } header: {
+            Text("音乐")
+        } footer: {
+            Text("这条音量就是机器人的媒体音量，音乐和视频共用。曲库地址现在是电脑中转 \(robot.nasBase)，以后机器人搬回同一网段要改成 NAS 的地址。")
+        }
+    }
+
+    private var securitySection: some View {
+        Section {
+            SecureField("新密码（至少 4 位）", text: $robot.newPassword)
+            Button("修改网页密码") {
+                Task { await robot.changePassword() }
+            }
+            .disabled(robot.newPassword.count < 4)
+            Picker("媒体策略", selection: $homecam.settings.strategy) {
+                ForEach(MediaStrategy.all.indices, id: \.self) { index in
+                    Text(MediaStrategy.all[index].title).tag(index)
+                }
+            }
+            Toggle("呼叫前先挂断一次", isOn: $homecam.settings.hangupBeforeCall)
+            Toggle("使用 STUN", isOn: $homecam.settings.useStun)
+        } header: {
+            Text("安全与调试")
+        } footer: {
+            Text("策略在点「看家/呼叫」时生效。现在能用的只有 A（官方看家），其余留作对照。")
         }
     }
 }
