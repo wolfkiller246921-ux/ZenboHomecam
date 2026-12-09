@@ -7,31 +7,16 @@ struct HomeView: View {
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 8) {
-                statusCard
+            ZStack {
                 if model.isInCall {
-                    RobotVideoView(track: model.remoteVideoTrack)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .frame(minHeight: 180)
-                        .background(Color.black, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    ControlPads()
-                    hangupButton
+                    CallScreen()
                 } else {
-                    robotCard
-                    callButton
-                    Text("不要同时打开 8765 看家，相机会被占住。")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    idleContent
                 }
-                LogPane(lines: model.logs)
-                    .frame(height: 120)
             }
-            .padding(.horizontal, 16)
-            .padding(.bottom, 8)
-            .navigationTitle("Zenbo 看家")
+            .navigationTitle(model.isInCall ? "" : "Zenbo 看家")
             .navigationBarTitleDisplayMode(.inline)
+            .toolbar(model.isInCall ? .hidden : .visible, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button(model.connectTitle) {
@@ -60,6 +45,22 @@ struct HomeView: View {
                 }
             }
         }
+    }
+
+    private var idleContent: some View {
+        VStack(spacing: 8) {
+            statusCard
+            robotCard
+            callButton
+            Text("不要同时打开 8765 看家，相机会被占住。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            LogPane(lines: model.logs)
+                .frame(height: 120)
+        }
+        .padding(.horizontal, 16)
+        .padding(.bottom, 8)
     }
 
     private var statusCard: some View {
@@ -130,16 +131,6 @@ struct HomeView: View {
         .buttonStyle(.borderedProminent)
         .tint(Color(red: 0.91, green: 0.49, blue: 0.20))
         .disabled(!model.canCall)
-    }
-
-    private var hangupButton: some View {
-        Button(role: .destructive, action: model.hangup) {
-            Text("挂断")
-                .font(.title3.weight(.semibold))
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 12)
-        }
-        .buttonStyle(.borderedProminent)
     }
 
     private var endpointLine: String {

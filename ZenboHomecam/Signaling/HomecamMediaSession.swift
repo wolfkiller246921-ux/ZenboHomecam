@@ -134,15 +134,11 @@ final class HomecamMediaSession: NSObject {
         audioSession.useManualAudio = false
         audioSession.isAudioEnabled = true
 
-        // The robot offers on its own right after `receive_call`, and it only
-        // trickles ICE candidates when it is the offerer. Measured 2026-12-09:
-        // when it answered our offer it sent an SDP with `m=application 0`
-        // (data channel rejected) and no candidates at all, so nothing could
-        // connect. Wait long enough for its own offer; only offer if it stays
-        // quiet.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) { [weak self] in
+        // The official app is always the caller and offers right away; the robot
+        // waits for that offer and answers. Keep a short wait so a robot that
+        // offers first can still be answered.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
             guard let self, self.peerConnection === pc, !self.answeringRemoteOffer else { return }
-            self.onLog?("3 秒内没等到机器人的请求，本机先发 offer")
             self.createAndSendOffer(pc)
         }
     }
@@ -805,7 +801,7 @@ enum PlanBOfferAligner {
 
         let rank = ["audio": 0, "video": 1, "data": 2, "other": 3]
         let sorted = sections.sorted { rank[kind($0), default: 3] < rank[kind($1), default: 3] }
-        let aligned = sorted.map(withOfficialMid)
+        let aligned = sorted.map { legacyDataSection(withOfficialMid($0)) }
         let names = aligned.map(kind).filter { $0 != "other" }
         var newSession: [String] = []
         var sawBundle = false
@@ -869,6 +865,35 @@ enum PlanBOfferAligner {
         }
         if !replaced, !out.isEmpty {
             out.insert("a=mid:\(mid)", at: min(1, out.count))
+        }
+        return out
+    }
+
+    /// The robot's stack is old: it wants `m=application 9 DTLS/SCTP 5000` plus
+    /// `a=sctpmap:5000 webrtc-datachannel 1024`. WebRTC 137 emits the newer
+    /// `webrtc-datachannel` fmt with `a=sctp-port`, which the robot answers with
+    /// `m=application 0` (rejected). Rewrite the data section to the old form.
+    private static func legacyDataSection(_ section: [String]) -> [String] {
+        guard kind(section) == "data" else { return section }
+        var out: [String] = []
+        var wroteSctpMap = false
+        for line in section {
+            if line.hasPrefix("m=application") {
+                out.append("m=application 9 DTLS/SCTP 5000")
+            } else if line.hasPrefix("a=sctp-port:") {
+                out.append("a=sctpmap:5000 webrtc-datachannel 1024")
+                wroteSctpMap = true
+            } else if line.hasPrefix("a=max-message-size:") {
+                continue
+            } else if line.hasPrefix("a=sctpmap:") {
+                wroteSctpMap = true
+                out.append(line)
+            } else {
+                out.append(line)
+            }
+        }
+        if !wroteSctpMap {
+            out.append("a=sctpmap:5000 webrtc-datachannel 1024")
         }
         return out
     }

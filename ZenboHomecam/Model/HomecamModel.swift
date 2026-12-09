@@ -186,6 +186,18 @@ final class HomecamModel: ObservableObject {
         mediaSession?.sendCommand(DataChannelCommands.plain(DataChannelCommands.Body.stop))
     }
 
+    func resetHead() {
+        mediaSession?.sendCommand(DataChannelCommands.plain(DataChannelCommands.Head.reset))
+    }
+
+    func takePicture() {
+        mediaSession?.sendCommand(DataChannelCommands.plain(DataChannelCommands.Action.takePicture))
+    }
+
+    func toggleFastMove() {
+        fastMove.toggle()
+    }
+
     func noteBackground() {
         guard isInCall else { return }
         log("App 不在前台，Socket.IO 可能被系统挂起。Phase 1 请保持前台。", .error)
