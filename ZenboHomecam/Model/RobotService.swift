@@ -209,7 +209,7 @@ final class RobotService: ObservableObject {
             _ = try? await api.post("/mseek", form: ["ms": String(ms)])
             await refreshMusic()
         } else {
-            player.seek(to: CMTime(value: CMTimeValue(ms), timescale: 1000))
+            _ = await player.seek(to: CMTime(value: CMTimeValue(ms), timescale: 1000))
         }
     }
 
