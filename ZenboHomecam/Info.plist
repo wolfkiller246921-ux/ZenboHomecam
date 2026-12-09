@@ -24,6 +24,16 @@
 	</dict>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>连接局域网里的 Zenbo 假云端，用来登录并发起看家通话信令。</string>
+	<!--
+	  看家要建本地音频轨和视频轨（对齐官方 Plan B 的 audio/video/data 分组）。
+	  iOS 规定：只要碰麦克风或摄像头，就必须在 Info.plist 里预先写明用途，
+	  否则系统会当场终止进程——表现为「点看家就闪退」，而且日志里什么都看不到。
+	  这两条缺一条都会崩，所以必须同时存在。
+	-->
+	<key>NSMicrophoneUsageDescription</key>
+	<string>看家通话需要麦克风，用来和机器人双向通话并让 WebRTC 建立音频通道。</string>
+	<key>NSCameraUsageDescription</key>
+	<string>看家通话需要摄像头，用来向机器人发送本机画面。</string>
 	<key>UILaunchScreen</key>
 	<dict>
 		<key>UIColorName</key>

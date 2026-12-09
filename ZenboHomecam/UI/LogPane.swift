@@ -15,6 +15,9 @@ struct LogPane: View {
                 Button(copied ? "已复制" : "复制日志") {
                     UIPasteboard.general.string = lines.map(\.copyText).joined(separator: "\n")
                     copied = true
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+                        copied = false
+                    }
                 }
                 .font(.caption.weight(.semibold))
                 .disabled(lines.isEmpty)

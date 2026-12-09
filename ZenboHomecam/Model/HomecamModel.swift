@@ -139,13 +139,23 @@ final class HomecamModel: ObservableObject {
         guard canCall, let client else { return }
         let robot = settings.robotUID.trimmingCharacters(in: .whitespaces)
         let room = CallSignaling.roomName()
-        let extra = CallSignaling.extraJSON(style: settings.callStyle, cusId: cusId, robotUID: robot)
         currentRoom = room
         phase = .calling
-        signalNote = "房间 \(room)。假云端应把 gcm_action=rtc_phone_call 推给机器人。"
         UIApplication.shared.isIdleTimerDisabled = true
         ensureMediaSession()
-        client.emit(event: "call", args: [robot, room, extra, NSNull()])
+        // The robot never leaves the homecam screen on its own. After a crash or a
+        // force-quit it stays "busy", and the next call only earns HOMECAM_BUSY.
+        // Send one hangup first, then call.
+        client.emit(event: "hangup", args: [robot, room])
+        signalNote = "房间 \(room)。先清掉残留会话，1 秒后呼叫…"
+        log("呼叫前先挂断一次，清掉机器人可能残留的会话", .info)
+        Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            guard let self, self.phase == .calling, let socket = self.client else { return }
+            let extra = CallSignaling.extraJSON(style: self.settings.callStyle, cusId: self.cusId, robotUID: robot)
+            socket.emit(event: "call", args: [robot, room, extra, NSNull()])
+            self.signalNote = "房间 \(room)。假云端应把 gcm_action=rtc_phone_call 推给机器人。"
+        }
     }
 
     func hangup() {

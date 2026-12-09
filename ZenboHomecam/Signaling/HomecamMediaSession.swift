@@ -27,6 +27,11 @@ final class HomecamMediaSession: NSObject {
     private var localOfferSet = false
     private var hasRemoteDescription = false
     private var answerArrived = false
+    /// True once we answered the robot's own offer. The robot sends an offer a
+    /// few milliseconds after `receive_call`, so in practice the phone ends up
+    /// being the answerer, not the offerer.
+    private var answeringRemoteOffer = false
+    private var role = "主叫"
     private var pendingSignals: [String] = []
     private var pendingCandidates: [RTCIceCandidate] = []
     private var queuedAnswerSDP: String?
@@ -34,6 +39,11 @@ final class HomecamMediaSession: NSObject {
     private var midByIndex: [Int32: String] = [:]
     private let stunURL = "stun:stun.l.google.com:19302"
     private let dataChannelLabel = "sdk_user"
+    /// WebRTC SSL must be initialised once per process, not once per session.
+    private static let sslReady: Bool = {
+        _ = RTCInitializeSSL()
+        return true
+    }()
 
     func startOfferIfNeeded() {
         onMain { [weak self] in
@@ -64,6 +74,8 @@ final class HomecamMediaSession: NSObject {
             self.started = false
             self.localOfferSet = false
             self.answerArrived = false
+            self.answeringRemoteOffer = false
+            self.role = "主叫"
             self.queuedAnswerSDP = nil
             self.lastOfferSDP = ""
             self.midByIndex.removeAll()
@@ -85,7 +97,7 @@ final class HomecamMediaSession: NSObject {
     }
 
     private func openPeerConnection() {
-        _ = RTCInitializeSSL()
+        _ = Self.sslReady
         let encoder = RTCDefaultVideoEncoderFactory()
         let decoder = RTCDefaultVideoDecoderFactory()
         let factory = RTCPeerConnectionFactory(encoderFactory: encoder, decoderFactory: decoder)
@@ -131,6 +143,16 @@ final class HomecamMediaSession: NSObject {
         audioSession.useManualAudio = false
         audioSession.isAudioEnabled = true
 
+        // The robot sends its own offer right after `receive_call` (measured:
+        // same second, before any SDP from us). Wait a moment so we can answer
+        // it instead of colliding with it; if nothing arrives, offer ourselves.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+            guard let self, self.peerConnection === pc, !self.answeringRemoteOffer else { return }
+            self.createAndSendOffer(pc)
+        }
+    }
+
+    private func createAndSendOffer(_ pc: RTCPeerConnection) {
         let offerConstraints = RTCMediaConstraints(
             mandatoryConstraints: [
                 "OfferToReceiveAudio": "true",
@@ -141,6 +163,10 @@ final class HomecamMediaSession: NSObject {
         pc.offer(for: offerConstraints) { [weak self] sdp, error in
             self?.onMain {
                 guard let self else { return }
+                if self.answeringRemoteOffer {
+                    self.onLog?("已在回答机器人请求，放弃本地 offer")
+                    return
+                }
                 if let error {
                     self.onLog?("创建 offer 失败：\(error.localizedDescription)")
                     return
@@ -160,6 +186,66 @@ final class HomecamMediaSession: NSObject {
         }
     }
 
+    /// We are the answerer: the robot offered, so answer it.
+    private func answerRemoteOffer(_ sdp: String) {
+        guard let pc = peerConnection else { return }
+        answeringRemoteOffer = true
+        role = "接听方"
+        lastOfferSDP = sdp
+        indexMids(sdp)
+        let remote = RTCSessionDescription(type: .offer, sdp: sdp)
+        pc.setRemoteDescription(remote) { [weak self] error in
+            self?.onMain {
+                guard let self else { return }
+                if let error {
+                    self.onLog?("设置机器人 offer 失败：\(error.localizedDescription)")
+                    self.answeringRemoteOffer = false
+                    self.role = "主叫"
+                    return
+                }
+                self.hasRemoteDescription = true
+                self.onLog?("已设置机器人 offer，准备回答")
+                self.flushCandidates()
+                let constraints = RTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: nil)
+                pc.answer(for: constraints) { [weak self] answer, error in
+                    self?.onMain {
+                        guard let self else { return }
+                        if let error {
+                            self.onLog?("创建 answer 失败：\(error.localizedDescription)")
+                            return
+                        }
+                        guard let answer else {
+                            self.onLog?("创建 answer 没有 SDP")
+                            return
+                        }
+                        self.installLocalAnswer(answer, on: pc)
+                    }
+                }
+            }
+        }
+    }
+
+    private func installLocalAnswer(_ answer: RTCSessionDescription, on pc: RTCPeerConnection) {
+        pc.setLocalDescription(answer) { [weak self] error in
+            self?.onMain {
+                guard let self else { return }
+                if let error {
+                    self.onLog?("设置本地 answer 失败：\(error.localizedDescription)")
+                    return
+                }
+                self.answerArrived = true
+                let json = SignalingJSON.object([
+                    ("sdp", .string(answer.sdp)),
+                    ("type", .string("answer")),
+                ])
+                self.onSend?(json)
+                self.onLog?("已发送 answer")
+                self.onLog?("完整 answer 出站 \(json)")
+                self.logSummary()
+            }
+        }
+    }
+
     private func drainSignals() {
         guard peerConnection != nil else { return }
         let batch = pendingSignals
@@ -171,7 +257,9 @@ final class HomecamMediaSession: NSObject {
 
     private func apply(_ text: String) {
         guard let signal = RtcInbound.parse(text) else {
-            onLog?("无法解析信令 \(text.prefix(120))")
+            // Log the whole frame: the robot writes raw newlines inside its SDP
+            // string, and a truncated frame is useless for diagnosis.
+            onLog?("无法解析信令 \(text)")
             return
         }
         if signal.sdp != nil || signal.candidate != nil {
@@ -183,6 +271,10 @@ final class HomecamMediaSession: NSObject {
                 onLog?("answer 没有 sdp")
                 return
             }
+            if answeringRemoteOffer {
+                onLog?("本机是接听方，忽略对端 answer")
+                return
+            }
             if !localOfferSet {
                 queuedAnswerSDP = sdp
                 onLog?("answer 先到，等本地 offer 设置完再应用")
@@ -190,7 +282,19 @@ final class HomecamMediaSession: NSObject {
             }
             applyRemoteAnswer(sdp)
         case "offer":
-            onLog?("收到对端 offer。本机保持主叫，不改成 answerer。")
+            guard let sdp = signal.sdp, !sdp.isEmpty else {
+                onLog?("对端 offer 没有 sdp")
+                return
+            }
+            if answeringRemoteOffer {
+                onLog?("已经回答过对端 offer，忽略重复 offer")
+                return
+            }
+            if localOfferSet {
+                onLog?("已发过本地 offer，忽略对端 offer（避免双方同时发）")
+                return
+            }
+            answerRemoteOffer(sdp)
         case "candidate":
             guard let raw = signal.candidate, !raw.isEmpty else { return }
             let mid = signal.sdpMid ?? "0"
@@ -353,7 +457,7 @@ final class HomecamMediaSession: NSObject {
         let bundle = PlanBOfferAligner.bundleNames(lastOfferSDP).joined(separator: " ")
         let lines = PlanBOfferAligner.mLineOrder(lastOfferSDP).joined(separator: ",")
         let state = localChannel.map { Self.channelStateName($0.readyState) } ?? "none"
-        onLog?("摘要 BUNDLE=\(bundle.isEmpty ? "?" : bundle) m行=\(lines.isEmpty ? "?" : lines) answer=\(answerArrived ? "已到" : "未到") DC=\(dataChannelLabel)/\(state)")
+        onLog?("摘要 \(role) BUNDLE=\(bundle.isEmpty ? "?" : bundle) m行=\(lines.isEmpty ? "?" : lines) answer=\(answerArrived ? "已到" : "未到") DC=\(dataChannelLabel)/\(state)")
     }
 
     private static func channelStateName(_ state: RTCDataChannelState) -> String {
@@ -533,10 +637,7 @@ private struct RtcInbound {
     var enable: Bool?
 
     static func parse(_ text: String) -> RtcInbound? {
-        guard let data = text.data(using: .utf8),
-              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            return nil
-        }
+        guard let object = decodeObject(text) else { return nil }
         var sdp = object["sdp"] as? String
         if sdp == nil, let payload = object["payload"] as? [String: Any] {
             sdp = payload["sdp"] as? String
@@ -555,6 +656,58 @@ private struct RtcInbound {
             sdpMLineIndex: int32(object["sdpMLineIndex"]) ?? int32(object["label"]),
             enable: object["enable"] as? Bool
         )
+    }
+
+    /// The robot builds its signalling JSON by hand and leaves raw newlines
+    /// inside the `sdp` string, which strict JSON rejects. Try the text as-is
+    /// first, then escape control characters that sit inside string literals.
+    private static func decodeObject(_ text: String) -> [String: Any]? {
+        if let data = text.data(using: .utf8),
+           let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            return object
+        }
+        let repaired = escapeControlCharactersInsideStrings(text)
+        guard let data = repaired.data(using: .utf8),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return nil
+        }
+        return object
+    }
+
+    private static func escapeControlCharactersInsideStrings(_ text: String) -> String {
+        var out = ""
+        out.reserveCapacity(text.count + 64)
+        var inString = false
+        var escaped = false
+        for character in text {
+            if escaped {
+                out.append(character)
+                escaped = false
+                continue
+            }
+            if inString {
+                switch character {
+                case "\\":
+                    out.append(character)
+                    escaped = true
+                case "\"":
+                    out.append(character)
+                    inString = false
+                case "\n":
+                    out.append("\\n")
+                case "\r":
+                    out.append("\\r")
+                case "\t":
+                    out.append("\\t")
+                default:
+                    out.append(character)
+                }
+            } else {
+                if character == "\"" { inString = true }
+                out.append(character)
+            }
+        }
+        return out
     }
 
     /// Messages without `type` are still accepted. A candidate field is a
