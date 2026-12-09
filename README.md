@@ -1,6 +1,6 @@
 # ZenboHomecam
 
-iPhone 上的 Zenbo 看家客户端，Phase 1。它只连家里已经在跑的 **假云端**（登录 + Socket.IO 通话信令），让机器人进入官方来电 / ready 状态。
+iPhone 上的 Zenbo 看家客户端。它连家里已经在跑的 **假云端**：登录、Socket.IO 通话信令，然后以主叫建立 WebRTC，收机器人画面，并在 DataChannel 上按住转头、行走。
 
 安卓官方 `com.asus.robot.avatar`（补丁版）加这套假云端，仍然是手感金样。这只 App 对齐那条链路，不替代安卓。
 
@@ -9,7 +9,6 @@ iPhone 上的 Zenbo 看家客户端，Phase 1。它只连家里已经在跑的 *
 - 不连 8765，没有 `/rtcoffer`、`/head`、`/drive`、cookie 登录，也不包一层 apitester 网页。
 - 不复活公网华硕云。账号是假云端写死的本地身份。
 - 不需要付费 Apple Developer Program。GitHub Actions 出未签名 IPA，AltStore 在手机上重签。
-- 不出画面（Phase 2），不能转头和走路（Phase 3）。这两段只有代码钩子。
 
 ## Phase 1 做了什么
 
@@ -17,7 +16,7 @@ iPhone 上的 Zenbo 看家客户端，Phase 1。它只连家里已经在跑的 *
 2. 用 **Engine.IO 3**（查询参数 `EIO=3`）连 `https://<主机>:443/socket.io/`。先尝试 WebSocket 升级（`2probe` / `3probe` / `5`），失败就退回长轮询。
 3. 收到 Socket.IO 连接包 `40` 之后，发 `authentication`，等 `authenticated`（10 秒超时，和假云端注释里安卓的超时一致）。
 4. 点「看家/呼叫」发 `call`，参数是 `[robotuid, room, extra字符串, null]`。`server.js` 把它收成 MQTT `gcm_action=rtc_phone_call` 推给机器人。
-5. 处理 `receive_call_ready`、`answer_signal`、`answer_client_ready`、`hangup`。`send_msg` 和 `send_msg_client` 只做转发桩，给 Phase 2 用。
+5. 处理 `receive_call_ready`、`answer_signal`、`answer_client_ready`、`hangup`。`receive_call_ready` 或 `answer_client_ready` 之后，本机作为主叫发 `offer`。`answer` 和 `candidate` 从 `send_msg_client` 收回来。
 
 假云端入口是 Node `server.js` 的 443。REST 由它反代到 Python `mock_all.py` 的 8443。手机不要自己去连 8443 或 1887。
 
@@ -73,10 +72,8 @@ iOS 第一次访问局域网地址时，系统会问本地网络权限，需要�
 1. 假云端开着。iPhone 装上这个 IPA（见下一节），打开「信任自签」，主机是 `192.168.1.240`。
 2. 点「连接」。日志里应看到登录 `status:OK`、`listrobot` 的 `ZSERIAL001`、`sid=...`、然后 `← authenticated`。
 3. 点「看家/呼叫」。电脑 `mock_all.log` 里应出现 `SIO <- call`，接着是桥接到 MQTT 的 `gcm_action=rtc_phone_call`，topic 是 `ZSERIAL001`。
-4. 机器人弹出官方来电 / 进入可接听状态。App 日志接着出现 `receive_call_ready`，大约 1.2 秒后出现 `answer_signal`（服务器代机器人补发的）。
-5. 点「挂断」。日志里是 `hangup`，机器人侧结束来电。
-
-这一阶段 **没有画面** 是预期结果。`answer_signal` 只表示信令层认为接通了。
+4. 机器人弹出官方来电 / 进入可接听状态。App 日志接着出现 `receive_call_ready`，然后 `已发送 offer`，再收到 `answer`。大约 1.2 秒后出现 `answer_signal`（服务器代机器人补发的）。画面出现在上方，按住「转头」「行走」才动，松开就停。
+5. 点「挂断」。日志里是 `hangup`，peer connection 关掉，机器人侧结束来电。
 
 **不要同时开 8765 看家或 apitester 的 WebRTC。** 它和官方看家抢相机。8765 那套旧 IPA 继续当旁路，不要拿它的地址来填这里。
 
@@ -110,18 +107,15 @@ iOS 第一次访问局域网地址时，系统会问本地网络权限，需要�
 
 改完要重新点「连接」。
 
-## Phase 2（画面，还没做）
+## 画面和遥控
 
-钩子在 `ZenboHomecam/Signaling/MediaSignalingStub.swift`。界面底部「Phase 2 信令桩」可以把一条 JSON 用 `send_msg` 发出去，并显示收到的 `send_msg_client`。假云端只转发，不碰媒体。
+`HomecamMediaSession` 在 `receive_call_ready` / `answer_client_ready` 之后建立 `RTCPeerConnection`，角色是主叫。offer 使用 WebRTC 默认的 RTCP mux（`require`），不拆 `a=rtcp-mux`，也不走 8765。
 
-下一步：
+信令 JSON 字符串的 `type` 为 `offer`、`answer`、`candidate` 或 `*_media_status`。candidate 同时带 `sdpMid` / `sdpMLineIndex` 和 `id` / `label`。挂断会关掉 peer connection。
 
-1. 在 `receive_call_ready` / `answer_client_ready` 之后，以**主叫 / offerer** 建立 `RTCPeerConnection`。
-2. offer、answer、candidate 走 `send_msg` / `send_msg_client`，正文是 JSON 字符串，`type` 为 `offer`、`answer`、`candidate` 或 `*_media_status`。
-3. 渲染机器人视频。挂断时关掉 peer connection。
-4. 不要搬 ZenboRemote 里为 8765 准备的 answerer 和 RTCP mux 配置。官方看家的角色和那套不一样。
+转头和行走在 DataChannel 上按住发送、松开停止。指令表在 `DataChannelCommands.swift`。收到 `hc_heartbeat_message` 会回 `hc_heartbeat_response`。拍照和回充还没做按钮。
 
-## Phase 3（转头 / 行走，还没做）
+## Phase 3 指令（已接到按住控件）
 
 指令表在 `ZenboHomecam/Signaling/DataChannelCommands.swift`，来自官方 DataChannel，不是 8765。
 
@@ -141,6 +135,7 @@ iOS 第一次访问局域网地址时，系统会问本地网络权限，需要�
 | `ZenboHomecam/Net/FakeCloudAPI.swift` | 登录、listrobot、用户资料、RtcUids |
 | `ZenboHomecam/Net/EngineIO3Client.swift` | EIO3 客户端和编解码 |
 | `ZenboHomecam/Signaling/CallSignaling.swift` | authentication / call / extra |
-| `ZenboHomecam/UI/HomeView.swift` | 状态、机器人 ID、看家/呼叫、挂断、日志 |
+| `ZenboHomecam/Signaling/HomecamMediaSession.swift` | 主叫 WebRTC、画面、DataChannel |
+| `ZenboHomecam/UI/HomeView.swift` | 状态、画面、转头、行走、挂断、日志 |
 | `ZenboHomecam/Info.plist` | ATS 例外、本地网络说明 |
 | `.github/workflows/build-ipa.yml` | 未签名 IPA |

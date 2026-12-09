@@ -1,5 +1,6 @@
 import Combine
 import UIKit
+import WebRTC
 
 enum LinkPhase: Equatable {
     case idle
@@ -37,11 +38,12 @@ final class HomecamModel: ObservableObject {
     @Published var robotNickname: String = "Zenbo"
     @Published var signalNote: String = "Phase 1 只做到信令。接通后也不会出画面。"
     @Published var currentRoom: String?
-    @Published var lastInboundSignaling: String = "还没有 send_msg_client"
-    @Published var outboundSignaling: String = "{\"type\":\"candidate\",\"phase\":2,\"stub\":true}"
+    @Published var remoteVideoTrack: RTCVideoTrack?
+    @Published var dataChannelReady = false
+    @Published var fastMove = false
 
     private var client: EngineIO3Client?
-    private let media = MediaSignalingStub()
+    private var mediaSession: HomecamMediaSession?
     private var connectTask: Task<Void, Never>?
     private var connectGeneration = UUID()
     private var authContinuation: CheckedContinuation<Void, Error>?
@@ -54,12 +56,7 @@ final class HomecamModel: ObservableObject {
         } else {
             log("EIO3 编解码自检失败", .error)
         }
-        log("Phase 1：登录 → authentication → call。画面和转头/行走还没接。", .info)
-        media.send = { [weak self] payload in
-            Task { @MainActor in
-                self?.client?.emit(event: "send_msg", args: [payload])
-            }
-        }
+        log("看家会发 offer，并在数据通道上按住转头、行走。不要同时开 8765。", .info)
     }
 
     var canCall: Bool {
@@ -123,6 +120,7 @@ final class HomecamModel: ObservableObject {
         if currentRoom != nil {
             sendHangup()
         }
+        closeMedia()
         currentRoom = nil
         UIApplication.shared.isIdleTimerDisabled = false
         let socket = client
@@ -146,11 +144,13 @@ final class HomecamModel: ObservableObject {
         phase = .calling
         signalNote = "房间 \(room)。假云端应把 gcm_action=rtc_phone_call 推给机器人。"
         UIApplication.shared.isIdleTimerDisabled = true
+        ensureMediaSession()
         client.emit(event: "call", args: [robot, room, extra, NSNull()])
     }
 
     func hangup() {
         sendHangup()
+        closeMedia()
         currentRoom = nil
         UIApplication.shared.isIdleTimerDisabled = false
         if phase != .idle && !phase.isFailed {
@@ -159,10 +159,21 @@ final class HomecamModel: ObservableObject {
         signalNote = "已挂断"
     }
 
-    func sendPhase2Stub() {
-        let text = outboundSignaling.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, client != nil, phase != .idle, phase != .contacting else { return }
-        media.sendMsg(text)
+    func holdHead(_ command: String) {
+        mediaSession?.sendCommand(DataChannelCommands.plain(command))
+    }
+
+    func releaseHead() {
+        mediaSession?.sendCommand(DataChannelCommands.plain(DataChannelCommands.Head.stop))
+    }
+
+    func holdMove(_ key: String, slow: DataChannelCommands.Velocity, fast: DataChannelCommands.Velocity) {
+        let velocity = fastMove ? fast : slow
+        mediaSession?.sendCommand(DataChannelCommands.wrapped(key, velocity: velocity))
+    }
+
+    func releaseMove() {
+        mediaSession?.sendCommand(DataChannelCommands.plain(DataChannelCommands.Body.stop))
     }
 
     func noteBackground() {
@@ -306,14 +317,19 @@ final class HomecamModel: ObservableObject {
         case "receive_call_ready":
             guard currentRoom != nil else { return }
             phase = .robotReady
-            signalNote = "机器人已回报 ready。Phase 2 才会在这里发 offer。"
+            signalNote = "机器人已就绪，正在发送 offer。"
+            ensureMediaSession()
+            mediaSession?.startOfferIfNeeded()
         case "answer_signal":
             guard currentRoom != nil else { return }
             phase = .answered
-            signalNote = "信令层已接通。还没有视频，也还不能转头。"
+            signalNote = "收到 answer_signal。画面和遥控走这条 WebRTC，不走 8765。"
         case "answer_client_ready":
-            signalNote = "收到 answer_client_ready。Phase 2 用它作为可以建流的信号。"
+            signalNote = "收到 answer_client_ready，开始建流。"
+            ensureMediaSession()
+            mediaSession?.startOfferIfNeeded()
         case "hangup":
+            closeMedia()
             currentRoom = nil
             UIApplication.shared.isIdleTimerDisabled = false
             if client != nil {
@@ -321,9 +337,9 @@ final class HomecamModel: ObservableObject {
             }
             signalNote = "对端挂断"
         case "send_msg_client":
-            let text = args.first as? String ?? describe(args)
-            lastInboundSignaling = text
-            media.receiveSendMsgClient(text)
+            let text = signalingText(args)
+            ensureMediaSession()
+            mediaSession?.receive(text)
         case "unauthorized":
             fail(generation, "服务器返回 unauthorized")
         case "error":
@@ -341,6 +357,7 @@ final class HomecamModel: ObservableObject {
         authContinuation = nil
         waiter?.resume(throwing: CloudError(message))
         intentionalClose = true
+        closeMedia()
         client?.close()
         client = nil
         currentRoom = nil
@@ -348,6 +365,59 @@ final class HomecamModel: ObservableObject {
         phase = .failed(message)
         signalNote = message
         log(message, .error)
+    }
+
+    private func ensureMediaSession() {
+        guard mediaSession == nil else { return }
+        let session = HomecamMediaSession()
+        session.onSend = { [weak self] payload in
+            Task { @MainActor in
+                self?.client?.emit(event: "send_msg", args: [payload])
+            }
+        }
+        session.onLog = { [weak self] line in
+            Task { @MainActor in
+                self?.log(line, .info)
+            }
+        }
+        session.onVideoTrack = { [weak self] track in
+            Task { @MainActor in
+                self?.remoteVideoTrack = track
+                if track != nil {
+                    self?.signalNote = "已接到机器人画面。按住转头或行走，松开即停。"
+                }
+            }
+        }
+        session.onDataChannelOpen = { [weak self] open in
+            Task { @MainActor in
+                self?.dataChannelReady = open
+                if open {
+                    self?.signalNote = "数据通道已开。按住转头或行走，松开即停。"
+                }
+            }
+        }
+        mediaSession = session
+    }
+
+    private func closeMedia() {
+        if dataChannelReady {
+            mediaSession?.sendCommand(DataChannelCommands.plain(DataChannelCommands.Head.stop))
+            mediaSession?.sendCommand(DataChannelCommands.plain(DataChannelCommands.Body.stop))
+        }
+        mediaSession?.close()
+        mediaSession = nil
+        remoteVideoTrack = nil
+        dataChannelReady = false
+    }
+
+    private func signalingText(_ args: [Any]) -> String {
+        if let text = args.first as? String { return text }
+        if let first = args.first, JSONSerialization.isValidJSONObject(first),
+           let data = try? JSONSerialization.data(withJSONObject: first),
+           let text = String(data: data, encoding: .utf8) {
+            return text
+        }
+        return describe(args)
     }
 
     private func stillCurrent(_ generation: UUID) -> Bool {

@@ -7,21 +7,26 @@ struct HomeView: View {
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 12) {
-                ScrollView {
-                    VStack(spacing: 12) {
-                        statusCard
-                        robotCard
-                        actionButtons
-                        phase2Stub
-                        Text("转头和行走在 Phase 3，走 DataChannel（head_*_event_down / body_*_event_down），这一页不会把指令发给机器人。不要同时打开 8765 看家，相机会被占住。")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
+            VStack(spacing: 8) {
+                statusCard
+                if model.isInCall {
+                    RobotVideoView(track: model.remoteVideoTrack)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .frame(minHeight: 180)
+                        .background(Color.black, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    ControlPads()
+                    hangupButton
+                } else {
+                    robotCard
+                    callButton
+                    Text("不要同时打开 8765 看家，相机会被占住。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 LogPane(lines: model.logs)
-                    .frame(height: 230)
+                    .frame(height: 120)
             }
             .padding(.horizontal, 16)
             .padding(.bottom, 8)
@@ -115,53 +120,26 @@ struct HomeView: View {
         .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
 
-    private var actionButtons: some View {
-        VStack(spacing: 10) {
-            Button(action: model.startCall) {
-                Text("看家/呼叫")
-                    .font(.title2.weight(.semibold))
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 16)
-            }
-            .buttonStyle(.borderedProminent)
-            .tint(Color(red: 0.91, green: 0.49, blue: 0.20))
-            .disabled(!model.canCall)
-
-            if model.isInCall {
-                Button(role: .destructive, action: model.hangup) {
-                    Text("挂断")
-                        .font(.title3.weight(.semibold))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 12)
-                }
-                .buttonStyle(.borderedProminent)
-            }
+    private var callButton: some View {
+        Button(action: model.startCall) {
+            Text("看家/呼叫")
+                .font(.title2.weight(.semibold))
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 16)
         }
+        .buttonStyle(.borderedProminent)
+        .tint(Color(red: 0.91, green: 0.49, blue: 0.20))
+        .disabled(!model.canCall)
     }
 
-    private var phase2Stub: some View {
-        DisclosureGroup("Phase 2 信令桩（send_msg）") {
-            VStack(alignment: .leading, spacing: 8) {
-                Text("最近的 send_msg_client")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                Text(model.lastInboundSignaling)
-                    .font(.caption.monospaced())
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .textSelection(.enabled)
-                TextField("JSON", text: $model.outboundSignaling, axis: .vertical)
-                    .font(.caption.monospaced())
-                    .lineLimit(2...4)
-                Button("发送 send_msg") {
-                    model.sendPhase2Stub()
-                }
-                .disabled(model.clientMissing)
-            }
-            .padding(.top, 6)
+    private var hangupButton: some View {
+        Button(role: .destructive, action: model.hangup) {
+            Text("挂断")
+                .font(.title3.weight(.semibold))
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 12)
         }
-        .font(.subheadline)
-        .padding(14)
-        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .buttonStyle(.borderedProminent)
     }
 
     private var endpointLine: String {
@@ -180,15 +158,6 @@ struct HomeView: View {
         case .calling: return .orange
         case .robotReady, .answered: return .green
         case .failed: return .red
-        }
-    }
-}
-
-private extension HomecamModel {
-    var clientMissing: Bool {
-        switch phase {
-        case .idle, .contacting, .failed: return true
-        default: return false
         }
     }
 }

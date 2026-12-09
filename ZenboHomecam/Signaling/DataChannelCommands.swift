@@ -8,10 +8,9 @@ import Foundation
 /// `CommonUtils.createJSONString` does:
 /// `{"body_forward_event_down":"{\"translation\":\"0.1\",\"rotation\":\"0\",\"interval\":\"1\"}"}`.
 ///
-/// TODO Phase 3: bind press-and-hold controls to `wrapped` / `plain` and write
-/// the line to the DataChannel. Also answer `hc_heartbeat_message` with
-/// `hc_heartbeat_response`. Do not emit these on Socket.IO and do not POST
-/// them to `/head` or `/drive`.
+/// The hold pads send `plain` / `wrapped` on the DataChannel. A heartbeat
+/// `hc_heartbeat_message` is answered with `hc_heartbeat_response`.
+/// Do not emit these on Socket.IO and do not POST them to `/head` or `/drive`.
 enum DataChannelCommands {
     enum Head {
         static let up = "head_up_event_down"
