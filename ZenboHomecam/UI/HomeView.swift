@@ -17,6 +17,7 @@ struct HomeView: View {
             .navigationTitle(model.isInCall ? "" : "Zenbo 看家")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar(model.isInCall ? .hidden : .visible, for: .navigationBar)
+            .toolbar(model.isInCall ? .hidden : .visible, for: .tabBar)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button(model.connectTitle) {
