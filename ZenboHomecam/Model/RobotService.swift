@@ -66,6 +66,7 @@ final class RobotService: ObservableObject {
     @Published var charging = false
     @Published var diskFree = ""
     @Published var nasBase = ""
+    @Published var robotLoad = ""
     @Published var newPassword = ""
     @Published var lastError = ""
     /// True while the call screen is up: the robot suppresses its wake word and
@@ -137,6 +138,24 @@ final class RobotService: ObservableObject {
         if let cfg = try? await api.get("/cfg") {
             nasBase = cfg["nas"] as? String ?? nasBase
         }
+        await refreshSysInfo()
+    }
+
+    /// Robot load, so a laggy call can be blamed on the robot instead of guessed.
+    func refreshSysInfo() async {
+        guard let api, connected else { return }
+        guard let info = try? await api.get("/sysinfo") else {
+            robotLoad = "机器人版本太旧，没有 /sysinfo"
+            return
+        }
+        let load1 = (info["load1"] as? NSNumber)?.doubleValue ?? 0
+        let load5 = (info["load5"] as? NSNumber)?.doubleValue ?? 0
+        let cores = (info["cores"] as? NSNumber)?.intValue ?? 4
+        let availKb = (info["memAvailKb"] as? NSNumber)?.intValue ?? 0
+        robotLoad = String(
+            format: "负载 %.2f（1 分钟）/ %.2f（5 分钟）· %d 核 · 可用内存 %d MB",
+            load1, load5, cores, availKb / 1024
+        )
     }
 
     // MARK: - Music

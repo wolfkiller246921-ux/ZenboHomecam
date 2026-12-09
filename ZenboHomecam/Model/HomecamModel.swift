@@ -42,6 +42,7 @@ final class HomecamModel: ObservableObject {
     @Published var dataChannelReady = false
     @Published var fastMove = true
     @Published var speakerOn = false
+    @Published var videoStats = VideoStats()
     /// Set when the robot reports `status_battery_charging`. The official app
     /// refuses to drive then and shows 充电中无法移动.
     @Published var robotCharging = false
@@ -489,6 +490,11 @@ final class HomecamModel: ObservableObject {
         session.onStatus = { [weak self] text in
             Task { @MainActor in
                 self?.handleRobotStatus(text)
+            }
+        }
+        session.onStats = { [weak self] stats in
+            Task { @MainActor in
+                self?.videoStats = stats
             }
         }
         mediaSession = session

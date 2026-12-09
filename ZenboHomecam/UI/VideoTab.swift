@@ -80,14 +80,10 @@ struct VideoTab: View {
             }
             HStack(spacing: 12) {
                 Button {
-                    Task { await robot.toggleVideoPause(true) }
+                    Task { await robot.toggleVideoPause(robot.videoPlaying) }
                 } label: {
-                    Label("暂停", systemImage: "pause.fill")
-                }
-                Button {
-                    Task { await robot.toggleVideoPause(false) }
-                } label: {
-                    Label("继续", systemImage: "play.fill")
+                    Label(robot.videoPlaying ? "暂停" : "继续",
+                          systemImage: robot.videoPlaying ? "pause.fill" : "play.fill")
                 }
                 Button(role: .destructive) {
                     Task { await robot.stopVideo() }

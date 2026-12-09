@@ -1,15 +1,10 @@
-Progress in seconds not milliseconds, call boost against the voice stack
+Show video stats so a laggy picture stops being a guess
 
-The robot reports pos/dur in milliseconds and the screen printed them as
-seconds, so a 45 minute video showed as 45751:55. Divided by 1000 and added an
-hours field.
+The call screen now prints what the receive side actually sees, refreshed every
+two seconds: bitrate, frame rate, resolution, packets lost and the round trip
+time of the chosen candidate pair, all from WebRTC's inbound-rtp statistics.
 
-- State row now says playing / paused / stopped instead of the robot's
-  last-action message such as jumps to 928 seconds.
-- The link field has a clear button, and the play button is tinted blue.
-- While a call is up the app asks the robot to suppress its wake word and hold
-  DDR at full speed (/voicegate?on=0&ddr=1), heartbeats every 25s, and restores
-  on leaving. Measured on the robot: load 2.86 -> 1.87, and the watchdog
-  restores the wake word 90s after heartbeats stop.
-- Default host moves to 192.168.1.137 with a new storage key, because DHCP
-  moved the robot off .138.
+- Settings shows the robot's own load average and free memory from the new
+  /sysinfo endpoint, with a refresh button. It says so plainly when the robot's
+  APK predates the endpoint.
+- Pause and resume collapse into one button that follows the current state.

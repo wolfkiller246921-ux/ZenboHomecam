@@ -45,6 +45,12 @@ struct CallScreen: View {
                     }
                     .padding(.horizontal, geo.size.width * 0.03)
                     Spacer(minLength: 0)
+                    if model.videoStats.ready {
+                        Text(model.videoStats.summary)
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(.white.opacity(0.7))
+                            .padding(.bottom, 4)
+                    }
                     bottomBar
                 }
                 .padding(.vertical, 6)

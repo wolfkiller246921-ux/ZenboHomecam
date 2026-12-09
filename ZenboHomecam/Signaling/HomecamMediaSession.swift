@@ -11,6 +11,23 @@ import WebRTC
 /// Signaling JSON is a string. `sdp` is written before `type`. Candidates use
 /// `id`/`label` with mid names `audio`, `video`, or `data`. Head and walk lines
 /// go out on the DataChannel labeled `sdk_user`, not Socket.IO.
+/// Receive-side numbers for the video track, refreshed every two seconds.
+struct VideoStats: Equatable {
+    var kbps = 0
+    var fps = 0
+    var width = 0
+    var height = 0
+    var lost = 0
+    var rttMs = 0
+    var jitterMs = 0
+    var ready = false
+
+    var summary: String {
+        guard ready else { return "统计中…" }
+        return "\(kbps)kbps · \(fps)fps · \(width)×\(height) · 丢\(lost) · RTT \(rttMs)ms"
+    }
+}
+
 final class HomecamMediaSession: NSObject {
     var onSend: ((String) -> Void)?
     var onLog: ((String) -> Void)?
@@ -20,6 +37,9 @@ final class HomecamMediaSession: NSObject {
     /// `status_battery_charging`, `STATUS_NO_CHARGE`,
     /// `obstacle_warning_for_control`.
     var onStatus: ((String) -> Void)?
+    /// Live receive-side numbers, so a laggy picture can be explained instead of
+    /// guessed at.
+    var onStats: ((VideoStats) -> Void)?
 
     private let strategy: MediaStrategy
     private let useStun: Bool
@@ -98,6 +118,7 @@ final class HomecamMediaSession: NSObject {
             self.videoTrack = nil
             self.remoteAudioTrack = nil
             self.speakerOn = false
+            self.stopStats()
             self.localChannel?.delegate = nil
             self.remoteChannel?.delegate = nil
             self.localChannel?.close()
@@ -136,6 +157,7 @@ final class HomecamMediaSession: NSObject {
             return
         }
         peerConnection = pc
+        startStats(pc)
 
         let stream = factory.mediaStream(withStreamId: "ARDAMS")
         if strategy.includeAudio {
@@ -568,6 +590,60 @@ final class HomecamMediaSession: NSObject {
     }
 
     var speakerOn = false
+
+    private var statsTimer: Timer?
+    private var lastBytes: Int64 = 0
+    private var lastStatsAt: TimeInterval = 0
+
+    private func startStats(_ pc: RTCPeerConnection) {
+        stopStats()
+        lastBytes = 0
+        lastStatsAt = Date().timeIntervalSince1970
+        statsTimer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
+            guard let self else { return }
+            pc.statistics { report in
+                self.handle(report)
+            }
+        }
+    }
+
+    private func stopStats() {
+        statsTimer?.invalidate()
+        statsTimer = nil
+    }
+
+    private func handle(_ report: RTCStatisticsReport) {
+        var stats = VideoStats()
+        var bytes: Int64 = 0
+        for item in report.statistics.values {
+            let values = item.values
+            guard (values["type"] as? String) == "inbound-rtp",
+                  (values["kind"] as? String) == "video" else { continue }
+            bytes = (values["bytesReceived"] as? NSNumber)?.int64Value ?? 0
+            stats.fps = (values["framesPerSecond"] as? NSNumber)?.intValue ?? 0
+            stats.lost = (values["packetsLost"] as? NSNumber)?.intValue ?? 0
+            stats.width = (values["frameWidth"] as? NSNumber)?.intValue ?? 0
+            stats.height = (values["frameHeight"] as? NSNumber)?.intValue ?? 0
+            let jitter = (values["jitter"] as? NSNumber)?.doubleValue ?? 0
+            stats.jitterMs = Int(jitter * 1000)
+        }
+        for item in report.statistics.values {
+            let values = item.values
+            guard (values["type"] as? String) == "candidate-pair",
+                  (values["state"] as? String) == "succeeded" else { continue }
+            let rtt = (values["currentRoundTripTime"] as? NSNumber)?.doubleValue ?? 0
+            if rtt > 0 { stats.rttMs = Int(rtt * 1000) }
+        }
+        let now = Date().timeIntervalSince1970
+        if lastBytes > 0, now > lastStatsAt {
+            let bits = Double(bytes - lastBytes) * 8
+            stats.kbps = max(0, Int(bits / (now - lastStatsAt) / 1000))
+        }
+        lastBytes = bytes
+        lastStatsAt = now
+        stats.ready = true
+        onMain { [weak self] in self?.onStats?(stats) }
+    }
 
     private func onMain(_ work: @escaping () -> Void) {
         if Thread.isMainThread {
