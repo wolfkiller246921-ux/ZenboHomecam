@@ -14,120 +14,145 @@ struct VideoTab: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section {
-                    TextField("粘贴 B 站链接或 BV 号", text: $robot.videoLink)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                    Button("在机器人上播放") {
-                        Task { await robot.playVideo() }
-                    }
-                    .disabled(robot.videoLink.trimmingCharacters(in: .whitespaces).isEmpty)
-                } footer: {
-                    Text("播放的是机器人屏幕，手机这边只做遥控。看家通话时不要点视频，会抢屏幕。")
-                }
-
-                Section("正在播放") {
-                    LabeledContent("标题", value: robot.videoTitle.isEmpty ? "无" : robot.videoTitle)
-                    LabeledContent("状态", value: robot.videoMessage.isEmpty ? "空闲" : robot.videoMessage)
-                    LabeledContent(
-                        "进度",
-                        value: "\(seconds(robot.videoPos)) / \(seconds(robot.videoDur))"
-                    )
-                    Slider(
-                        value: Binding(
-                            get: { robot.videoPos },
-                            set: { robot.videoPos = $0 }
-                        ),
-                        in: 0...Double(max(robot.videoDur, 1)),
-                        onEditingChanged: { editing in
-                            if !editing {
-                                Task { await robot.seekVideo(milliseconds: Int(robot.videoPos)) }
-                            }
-                        }
-                    )
-                    HStack(spacing: 16) {
-                        Button {
-                            Task { await robot.toggleVideoPause(true) }
-                        } label: {
-                            Label("暂停", systemImage: "pause.fill")
-                        }
-                        Button {
-                            Task { await robot.toggleVideoPause(false) }
-                        } label: {
-                            Label("继续", systemImage: "play.fill")
-                        }
-                    }
-                    .buttonStyle(.bordered)
-                }
-
-                Section("清晰度") {
-                    Picker("清晰度", selection: Binding(
-                        get: { robot.quality },
-                        set: { value in Task { await robot.setQuality(value) } }
-                    )) {
-                        ForEach(qualities.indices, id: \.self) { index in
-                            Text(qualities[index].1).tag(qualities[index].0)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                }
-
-                Section {
-                    LabeledContent("当前", value: robot.qualityName.isEmpty ? "未知" : robot.qualityName)
-                    HStack {
-                        Image(systemName: "speaker.fill")
-                        Slider(
-                            value: Binding(
-                                get: { Double(robot.videoVolume) },
-                                set: { robot.videoVolume = Int($0) }
-                            ),
-                            in: 0...100,
-                            onEditingChanged: { editing in
-                                if !editing {
-                                    Task { await robot.setVideoVolume(robot.videoVolume) }
-                                }
-                            }
-                        )
-                        Text("\(robot.videoVolume)")
-                            .font(.caption.monospacedDigit())
-                    }
-                } header: {
-                    Text("音量")
-                } footer: {
-                    Text("这个音量只管视频播放器，和音乐的媒体音量是两套，互不影响。")
-                }
-
-                Section {
-                    if let image = robot.qrImage {
-                        Image(uiImage: image)
-                            .interpolation(.none)
-                            .resizable()
-                            .scaledToFit()
-                            .frame(width: 200, height: 200)
-                            .frame(maxWidth: .infinity)
-                    }
-                    Button("扫码登录 B 站") {
-                        Task { await robot.startQrLogin() }
-                    }
-                    if !robot.qrMessage.isEmpty {
-                        Text(robot.qrMessage)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    if robot.biliLoggedIn {
-                        Label("已登录", systemImage: "checkmark.seal.fill")
-                            .foregroundStyle(.green)
-                    }
-                } header: {
-                    Text("B 站登录")
-                } footer: {
-                    Text("登录态保存在机器人上，登录一次以后不用再扫。Cookie 过期时这里会提示重新扫码。")
-                }
-
+                linkSection
+                playingSection
+                qrSection
+                qualitySection
+                volumeSection
             }
             .navigationTitle("视频")
             .navigationBarTitleDisplayMode(.inline)
         }
+    }
+
+    private var linkSection: some View {
+        Section {
+            TextField("粘贴 B 站链接或 BV 号", text: $robot.videoLink)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+            Button("在机器人上播放") {
+                Task { await robot.playVideo() }
+            }
+            .disabled(robot.videoLink.trimmingCharacters(in: .whitespaces).isEmpty)
+        } footer: {
+            Text("播放的是机器人屏幕，手机这边只做遥控。看家通话时不要点视频，会抢屏幕。")
+        }
+    }
+
+    private var playingSection: some View {
+        Section("正在播放") {
+            LabeledContent("标题", value: robot.videoTitle.isEmpty ? "无" : robot.videoTitle)
+            LabeledContent("状态", value: robot.videoMessage.isEmpty ? "空闲" : robot.videoMessage)
+            LabeledContent(
+                "进度",
+                value: "\(seconds(robot.videoPos)) / \(seconds(robot.videoDur))"
+            )
+            progressSlider
+            HStack(spacing: 16) {
+                Button {
+                    Task { await robot.toggleVideoPause(true) }
+                } label: {
+                    Label("暂停", systemImage: "pause.fill")
+                }
+                Button {
+                    Task { await robot.toggleVideoPause(false) }
+                } label: {
+                    Label("继续", systemImage: "play.fill")
+                }
+            }
+            .buttonStyle(.bordered)
+        }
+    }
+
+    private var progressSlider: some View {
+        Slider(
+            value: Binding(
+                get: { robot.videoPos },
+                set: { robot.videoPos = $0 }
+            ),
+            in: 0...Double(max(robot.videoDur, 1)),
+            onEditingChanged: { editing in
+                if !editing {
+                    Task { await robot.seekVideo(milliseconds: Int(robot.videoPos)) }
+                }
+            }
+        )
+    }
+
+    private var qrSection: some View {
+        Section {
+            if let image = robot.qrImage {
+                Image(uiImage: image)
+                    .interpolation(.none)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: 200, height: 200)
+                    .frame(maxWidth: .infinity)
+            }
+            Button("扫码登录 B 站") {
+                Task { await robot.startQrLogin() }
+            }
+            if !robot.qrMessage.isEmpty {
+                Text(robot.qrMessage)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            if robot.biliLoggedIn {
+                Label("已登录", systemImage: "checkmark.seal.fill")
+                    .foregroundStyle(.green)
+            }
+        } header: {
+            Text("B 站登录")
+        } footer: {
+            Text("登录态保存在机器人上，登录一次以后不用再扫。Cookie 过期时这里会提示重新扫码。")
+        }
+    }
+
+    private var qualitySection: some View {
+        Section {
+            Picker("清晰度", selection: Binding(
+                get: { robot.quality },
+                set: { value in Task { await robot.setQuality(value) } }
+            )) {
+                ForEach(qualities.indices, id: \.self) { index in
+                    Text(qualities[index].1).tag(qualities[index].0)
+                }
+            }
+            .pickerStyle(.segmented)
+            LabeledContent("当前", value: robot.qualityName.isEmpty ? "未知" : robot.qualityName)
+        } header: {
+            Text("清晰度")
+        }
+    }
+
+    private var volumeSection: some View {
+        Section {
+            HStack {
+                Image(systemName: "speaker.fill")
+                volumeSlider
+                Text("\(robot.robotVolume)")
+                    .font(.caption.monospacedDigit())
+            }
+        } header: {
+            Text("音量")
+        } footer: {
+            Text("这条就是机器人的媒体音量，和音乐页共用。以前分开调的两套音量已经合并。")
+        }
+    }
+
+    private var volumeSlider: some View {
+        Slider(
+            value: Binding(
+                get: { Double(robot.robotVolume) },
+                set: { robot.robotVolume = Int($0) }
+            ),
+            in: 0...Double(max(robot.volumeMax, 1)),
+            onEditingChanged: { editing in
+                if !editing {
+                    Task { await robot.setRobotVolume(robot.robotVolume) }
+                }
+            }
+        )
     }
 
     private func seconds(_ value: Double) -> String {
