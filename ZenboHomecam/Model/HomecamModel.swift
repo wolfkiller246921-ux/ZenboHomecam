@@ -478,6 +478,8 @@ final class HomecamModel: ObservableObject {
                 }
             }
         }
+        session.capVideo = settings.limitVideoQuality
+        session.preferH264 = settings.preferH264
         session.onDataChannelOpen = { [weak self] open in
             Task { @MainActor in
                 self?.dataChannelReady = open

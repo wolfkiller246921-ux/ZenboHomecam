@@ -151,6 +151,8 @@ struct SettingsTab: View {
             }
             Toggle("呼叫前先挂断一次", isOn: $homecam.settings.hangupBeforeCall)
             Toggle("使用 STUN", isOn: $homecam.settings.useStun)
+            Toggle("优先 H264（官方做法）", isOn: $homecam.settings.preferH264)
+            Toggle("限制视频分辨率（720p）", isOn: $homecam.settings.limitVideoQuality)
         } header: {
             Text("安全与调试")
         } footer: {

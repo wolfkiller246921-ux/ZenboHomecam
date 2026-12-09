@@ -1,5 +1,11 @@
-Hand the microphone back three seconds after the call ends
+Put H264 first in our offer, log what was negotiated
 
-Restoring the wake word the instant the call screen closes made the robot wake
-itself on the tail of the call audio and sit in the listening state. Waiting
-three seconds first lets that audio drain.
+The official app answers the robot's offer and reorders it so H264 comes first,
+which means the robot encodes with its hardware H264 encoder instead of
+software VP8. We are the offerer, so we do the same thing to our own video
+m-line: every H264 payload type moves ahead of the rest.
+
+- preferH264 is on by default and can be switched off in Settings.
+- A 720p cap (max-fs=3600 plus b=AS:900) is available but off by default.
+- The call log now prints the codec and fmtp the two sides agreed on, so the
+  next session says plainly whether it landed on H264 or VP8.
