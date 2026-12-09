@@ -32,9 +32,21 @@ struct VideoTab: View {
 
     private var linkSection: some View {
         Section {
-            TextField("粘贴 B 站链接或 BV 号", text: $robot.videoLink)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
+            HStack(spacing: 8) {
+                TextField("粘贴 B 站链接或 BV 号", text: $robot.videoLink)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                if !robot.videoLink.isEmpty {
+                    Button {
+                        robot.videoLink = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("清空链接")
+                }
+            }
             Button {
                 Task {
                     await robot.playVideo()
@@ -45,6 +57,7 @@ struct VideoTab: View {
                     .frame(maxWidth: .infinity)
             }
             .buttonStyle(.borderedProminent)
+            .tint(.blue)
             .disabled(robot.videoLink.trimmingCharacters(in: .whitespaces).isEmpty)
         } footer: {
             Text("播放的是机器人屏幕，手机这边只做遥控。看家通话时不要点视频，会抢屏幕。")
@@ -54,7 +67,7 @@ struct VideoTab: View {
     private var playingSection: some View {
         Section("正在播放") {
             LabeledContent("标题", value: robot.videoTitle.isEmpty ? "无" : robot.videoTitle)
-            LabeledContent("状态", value: robot.videoMessage.isEmpty ? "空闲" : robot.videoMessage)
+            LabeledContent("状态", value: playStateText)
             LabeledContent(
                 "进度",
                 value: "\(seconds(robot.videoPos)) / \(seconds(robot.videoDur))"
@@ -84,6 +97,15 @@ struct VideoTab: View {
             }
             .buttonStyle(.bordered)
         }
+    }
+
+    /// What the user cares about: playing, paused or stopped. The robot's own
+    /// message ("跳到 928 秒") is a last-action note, not a state.
+    private var playStateText: String {
+        if robot.videoPlaying { return "播放中" }
+        if robot.videoPaused { return "已暂停" }
+        if robot.videoDur > 0 { return "已停止" }
+        return "空闲"
     }
 
     private var progressSlider: some View {
@@ -225,7 +247,13 @@ struct VideoTab: View {
 
     private func seconds(_ value: Double) -> String {
         guard value > 0 else { return "0:00" }
-        let total = Int(value)
-        return String(format: "%d:%02d", total / 60, total % 60)
+        let total = Int(value / 1000)
+        let hours = total / 3600
+        let minutes = (total % 3600) / 60
+        let secs = total % 60
+        if hours > 0 {
+            return String(format: "%d:%02d:%02d", hours, minutes, secs)
+        }
+        return String(format: "%d:%02d", minutes, secs)
     }
 }

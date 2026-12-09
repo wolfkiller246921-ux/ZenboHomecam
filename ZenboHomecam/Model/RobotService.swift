@@ -10,7 +10,7 @@ import UIKit
 @MainActor
 final class RobotService: ObservableObject {
     @Published var host: String {
-        didSet { UserDefaults.standard.set(host, forKey: "robotweb.host") }
+        didSet { UserDefaults.standard.set(host, forKey: "robotweb.host2") }
     }
     @Published var port: Int {
         didSet { UserDefaults.standard.set(port, forKey: "robotweb.port") }
@@ -48,6 +48,7 @@ final class RobotService: ObservableObject {
     @Published var videoTitle = ""
     @Published var videoMessage = ""
     @Published var videoPlaying = false
+    @Published var videoPaused = false
     @Published var videoPos = 0.0
     @Published var videoDur = 0.0
     @Published var quality = 0
@@ -67,15 +68,19 @@ final class RobotService: ObservableObject {
     @Published var nasBase = ""
     @Published var newPassword = ""
     @Published var lastError = ""
+    /// True while the call screen is up: the robot suppresses its wake word and
+    /// runs the DDR at full speed, and we keep sending heartbeats.
+    @Published var callBoost = false
 
     private var api: RobotWebAPI?
     private var pollTask: Task<Void, Never>?
     private var qrTask: Task<Void, Never>?
+    private var heartbeatTask: Task<Void, Never>?
     private let player = AVPlayer()
 
     init() {
         let defaults = UserDefaults.standard
-        host = defaults.string(forKey: "robotweb.host") ?? "192.168.1.138"
+        host = defaults.string(forKey: "robotweb.host2") ?? "192.168.1.137"
         let savedPort = defaults.integer(forKey: "robotweb.port")
         port = savedPort == 0 ? 8765 : savedPort
         password = defaults.string(forKey: "robotweb.pw") ?? "1234"
@@ -285,6 +290,7 @@ final class RobotService: ObservableObject {
         let msg = status["msg"] as? String ?? ""
         if !msg.isEmpty { videoMessage = msg }
         let isPaused = status["paused"] as? Bool ?? false
+        videoPaused = isPaused
         videoPlaying = (status["playing"] as? Bool ?? false) && !isPaused
         videoPos = Double(status["pos"] as? Int ?? 0)
         videoDur = Double(status["dur"] as? Int ?? 0)
@@ -298,6 +304,7 @@ final class RobotService: ObservableObject {
         videoTitle = ""
         videoMessage = "已停止"
         videoPlaying = false
+        videoPaused = false
         videoPos = 0
         videoDur = 0
     }
@@ -369,6 +376,40 @@ final class RobotService: ObservableObject {
         let context = CIContext()
         guard let cgImage = context.createCGImage(scaled, from: scaled.extent) else { return nil }
         return UIImage(cgImage: cgImage)
+    }
+
+    // MARK: - Call boost (voice off + DDR high, with heartbeats)
+
+    func beginCallBoost() async {
+        guard let api, connected, !callBoost else { return }
+        callBoost = true
+        let result = try? await api.get("/voicegate", query: ["on": "0", "ddr": "1"])
+        if let ok = result?["ok"] as? Bool, ok {
+            message = "通话中：已让机器人语音让路、DDR 提速"
+        } else {
+            message = "机器人不支持 voicegate（APK 未更新？）"
+        }
+        startHeartbeat()
+    }
+
+    func endCallBoost() async {
+        guard callBoost else { return }
+        callBoost = false
+        heartbeatTask?.cancel()
+        heartbeatTask = nil
+        guard let api else { return }
+        _ = try? await api.get("/voicegate", query: ["on": "1"])
+    }
+
+    private func startHeartbeat() {
+        heartbeatTask?.cancel()
+        heartbeatTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 25_000_000_000)
+                guard let self, self.callBoost, let api = self.api else { return }
+                _ = try? await api.get("/voicegate", query: ["hb": "1"])
+            }
+        }
     }
 
     // MARK: - Settings

@@ -58,6 +58,7 @@ struct CallScreen: View {
             if robot.videoPlaying {
                 Task { await robot.stopVideo() }
             }
+            Task { await robot.beginCallBoost() }
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active && model.isInCall {
@@ -68,6 +69,7 @@ struct CallScreen: View {
             Orientation.lock(.allButUpsideDown)
             model.releaseMove()
             model.releaseHead()
+            Task { await robot.endCallBoost() }
         }
         .sheet(isPresented: $showLog) {
             NavigationStack {
