@@ -332,13 +332,13 @@ extension HomecamMediaSession: RTCPeerConnectionDelegate {
 
     func peerConnection(
         _ peerConnection: RTCPeerConnection,
-        didAddReceiver rtpReceiver: RTCRtpReceiver,
-        streams mediaStreams: [RTCMediaStream]
+        didAdd rtpReceiver: RTCRtpReceiver,
+        streams: [RTCMediaStream]
     ) {
         onMain { [weak self] in
             if let track = rtpReceiver.track as? RTCVideoTrack {
                 self?.attach(video: track)
-            } else if let track = mediaStreams.first?.videoTracks.first {
+            } else if let track = streams.first?.videoTracks.first {
                 self?.attach(video: track)
             }
         }
