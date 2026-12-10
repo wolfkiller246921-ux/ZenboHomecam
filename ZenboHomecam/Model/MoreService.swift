@@ -324,6 +324,22 @@ final class MoreService: ObservableObject {
         }
     }
 
+    /// 「过来」的受控自动开闸（用户 2026-12-10 选 B）。
+    /// 机器人侧临时借 60 秒行走总闸，电量低于 20% 或正在充电会直接拒绝。
+    @discardableResult
+    func comeAuto() async -> String {
+        guard let api else { return "还没连上机器人 8765" }
+        do {
+            let r = try await api.post("/comeauto", form: [:])
+            let ok = r["ok"] as? Bool ?? false
+            let msg = r["msg"] as? String ?? ""
+            lastSkillSay = msg
+            return ok ? msg : "没成功：\(msg)"
+        } catch {
+            return "没成功：\(error.localizedDescription)"
+        }
+    }
+
     // MARK: 提醒（自写）
 
     /// 定一个提醒。官方提醒程序 `com.asus.robot.reminder` 已在机器人上禁用，
@@ -448,7 +464,7 @@ final class MoreService: ObservableObject {
     ///
     /// 回包字段由假云端按官方结构给：顶层 mode / mode_start_time / limit_duration / lock_duration。
     /// 依据：官方 `ParentalControlActivity.q()`（第 661~680 行）就是这么解析的。
-    func refreshParental(endpoint: CloudEndpoint, trust: Bool) async {
+    func refreshParental(endpoint: CloudEndpoint, trust: Bool, robotNowMs: Double) async {
         parentStateLoading = true
         defer { parentStateLoading = false }
         if let api { _ = try? await api.get("/parentctl") }
@@ -467,18 +483,31 @@ final class MoreService: ObservableObject {
                 ]
             )
             let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
+            // 延迟 1.2 秒是等机器人上传，机器人时钟可能已经前进了，重新取一次更准。
+            var now = robotNowMs
+            if let fresh = await robotNowAfterRefresh(), fresh > 0 { now = fresh }
             applyParentState(
                 mode: Self.intValue(obj["mode"]),
                 startMs: Self.doubleValue(obj["mode_start_time"]),
                 limitMs: Self.doubleValue(obj["limit_duration"]),
-                lockMs: Self.doubleValue(obj["lock_duration"])
+                lockMs: Self.doubleValue(obj["lock_duration"]),
+                nowMs: now
             )
         } catch {
             parentStateText = "读取失败：\(error.localizedDescription)"
         }
     }
 
-    private func applyParentState(mode: Int, startMs: Double, limitMs: Double, lockMs: Double) {
+    /// 借 8765 的 /health 再取一次机器人时钟；拿不到就返回 0。
+    private func robotNowAfterRefresh() async -> Double? {
+        guard let api else { return nil }
+        guard let h = try? await api.get("/health") else { return nil }
+        if let n = h["now"] as? NSNumber { return n.doubleValue }
+        if let n = h["now"] as? Double { return n }
+        return nil
+    }
+
+    private func applyParentState(mode: Int, startMs: Double, limitMs: Double, lockMs: Double, nowMs: Double) {
         parentMode = mode
         guard mode != 0 else {
             parentRemainSec = 0
@@ -487,8 +516,10 @@ final class MoreService: ObservableObject {
             return
         }
         let durationMs = mode == 1 ? limitMs : lockMs
-        let nowMs = Date().timeIntervalSince1970 * 1000
-        var remain = startMs + durationMs - nowMs
+        // 两边用同一个钟：mode_start_time 是机器人写的，now 也用机器人的。
+        // 拿不到机器人时钟才退回手机时钟（这时才会出现偏差）。
+        let now = nowMs > 0 ? nowMs : Date().timeIntervalSince1970 * 1000
+        var remain = startMs + durationMs - now
         // 机器人写的是"服务器时间"，和手机时钟可能有偏差。
         // 偏到"还没开始"就按满额算，偏到负数就按到点算，不让界面出现负数或几十小时。
         if remain > durationMs { remain = durationMs }

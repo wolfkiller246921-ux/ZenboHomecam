@@ -14,6 +14,7 @@ import SwiftUI
 struct ParentalView: View {
     @EnvironmentObject private var homecam: HomecamModel
     @EnvironmentObject private var more: MoreService
+    @EnvironmentObject private var robot: RobotService
 
     @State private var childMinutes = 30
     @State private var lockMinutes = 10
@@ -140,7 +141,13 @@ struct ParentalView: View {
             more.parentStateText = "假云端地址无效，去设置里检查主机和端口。"
             return
         }
-        await more.refreshParental(endpoint: endpoint, trust: homecam.settings.trustSelfSigned)
+        // 先取一次机器人的时钟：剩余时间要用它算，不能用手机时钟。
+        await robot.refreshRobot()
+        await more.refreshParental(
+            endpoint: endpoint,
+            trust: homecam.settings.trustSelfSigned,
+            robotNowMs: robot.robotNowMs
+        )
     }
 
     private var warningSection: some View {

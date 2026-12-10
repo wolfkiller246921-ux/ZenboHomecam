@@ -9,7 +9,7 @@ import WebRTC
 struct DialingScreen: View {
     @EnvironmentObject private var model: HomecamModel
 
-    private let accent = Color(red: 0 / 255, green: 165 / 255, blue: 248 / 255)
+    private let accent = ZTheme.brand   // 统一到品牌蓝，别再自己定义第六种蓝
 
     var body: some View {
         ZStack {
@@ -86,7 +86,7 @@ struct VideoCallScreen: View {
 
     @State private var showLog = false
 
-    private let accent = Color(red: 0 / 255, green: 165 / 255, blue: 248 / 255)
+    private let accent = ZTheme.brand   // 统一到品牌蓝，别再自己定义第六种蓝
 
     var body: some View {
         ZStack {
@@ -200,39 +200,91 @@ struct VideoCallScreen: View {
         }
     }
 
+    /// 官方原厂形态：三枚大圆键（关闭视频 / 挂断 / 关闭麦克风）+ 一排小胶囊。
+    /// 以前是四个同尺寸胶囊，挂断和"切镜头"一样大，危险动作没有视觉权重差。
     private var controlBar: some View {
-        HStack(spacing: 10) {
-            control(icon: model.micOn ? "mic.fill" : "mic.slash.fill",
-                    label: "麦克风", on: model.micOn) {
-                model.toggleMic()
-            }
-            control(icon: model.speakerOn ? "speaker.wave.2.fill" : "speaker.slash.fill",
-                    label: "扬声器", on: model.speakerOn) {
-                model.toggleSpeaker()
-            }
-            control(icon: "arrow.triangle.2.circlepath.camera",
-                    label: "切镜头", on: false) {
-                model.switchLocalCamera()
-            }
-            control(icon: model.localCameraOn ? "video.fill" : "video.slash.fill",
-                    label: "本机画面", on: model.localCameraOn) {
-                model.setLocalCamera(on: !model.localCameraOn)
-            }
-            Spacer(minLength: 0)
-            Button {
-                model.hangup()
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: "phone.down.fill")
-                    Text("挂断")
-                        .font(.subheadline.weight(.semibold))
+        VStack(spacing: 14) {
+            HStack(spacing: 32) {
+                roundKey(
+                    icon: model.localCameraOn ? "video.slash.fill" : "video.fill",
+                    label: model.localCameraOn ? "关闭视频" : "打开视频",
+                    tint: ZTheme.brand
+                ) {
+                    model.setLocalCamera(on: !model.localCameraOn)
                 }
-                .foregroundStyle(.white)
-                .padding(.horizontal, 20)
-                .padding(.vertical, 15)
-                .background(Color(red: 0.78, green: 0.18, blue: 0.16), in: Capsule())
+                roundKey(
+                    icon: "phone.down.fill",
+                    label: "挂断",
+                    tint: Color(red: 0.85, green: 0.19, blue: 0.16)
+                ) {
+                    model.hangup()
+                }
+                roundKey(
+                    icon: model.micOn ? "mic.slash.fill" : "mic.fill",
+                    label: model.micOn ? "关闭麦克风" : "打开麦克风",
+                    tint: ZTheme.brand
+                ) {
+                    model.toggleMic()
+                }
+            }
+            HStack(spacing: 8) {
+                smallPill(
+                    icon: model.speakerOn ? "speaker.wave.2.fill" : "speaker.slash.fill",
+                    title: "扬声器",
+                    on: model.speakerOn
+                ) {
+                    model.toggleSpeaker()
+                }
+                smallPill(
+                    icon: "arrow.triangle.2.circlepath.camera",
+                    title: "切镜头",
+                    on: false
+                ) {
+                    model.switchLocalCamera()
+                }
             }
         }
+    }
+
+    private func roundKey(
+        icon: String,
+        label: String,
+        tint: Color,
+        action: @escaping () -> Void
+    ) -> some View {
+        VStack(spacing: 6) {
+            Button(action: action) {
+                Image(systemName: icon)
+                    .font(.system(size: 22, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 62, height: 62)
+                    .background(tint, in: Circle())
+            }
+            .buttonStyle(.plain)
+            Text(label)
+                .font(.caption2)
+                .foregroundStyle(.white.opacity(0.8))
+        }
+    }
+
+    private func smallPill(
+        icon: String,
+        title: String,
+        on: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                Image(systemName: icon).font(.caption2)
+                Text(title).font(.caption2)
+            }
+            .foregroundStyle(.white.opacity(on ? 1 : 0.75))
+            .padding(.horizontal, 12)
+            .padding(.vertical, 7)
+            .background(Color.white.opacity(on ? 0.22 : 0.10), in: Capsule())
+        }
+        .buttonStyle(.plain)
+    }
         .padding(.horizontal, 16)
         .padding(.top, 10)
     }

@@ -64,12 +64,19 @@ struct SkillsView: View {
                 Button(item.name) {
                     let key = item.key
                     pending = nil
-                    Task { reply = await more.runSkill(key) }
+                    Task {
+                        // 「过来」走受控自动开闸（临时借 60 秒总闸），其余走普通技能。
+                        reply = key == "come" ? await more.comeAuto() : await more.runSkill(key)
+                    }
                 }
                 Button("取消", role: .cancel) { pending = nil }
             }
         } message: {
-            Text("这一项会让机器人真的走动（或改变它的状态），确认周围没有障碍、有人在旁边。")
+            if pending?.key == "come" {
+                Text("会临时打开「允许移动」60 秒让它走过来，到点自动关。电量低于 20% 或正在充电时不会执行。请清空它面前的路。")
+            } else {
+                Text("这一项会让机器人真的走动（或改变它的状态），确认周围没有障碍、有人在旁边。")
+            }
         }
     }
 

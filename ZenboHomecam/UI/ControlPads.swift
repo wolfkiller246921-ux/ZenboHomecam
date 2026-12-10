@@ -427,7 +427,8 @@ struct CallScreen: View {
                 }
             }
             .foregroundStyle(on ? accent : .white)
-            .frame(width: 54, height: 50)
+            // UI v2：54×50 → 56×52，保证触控区不小于 44。
+            .frame(width: 56, height: 52)
             .background(Color(white: 0.22), in: Capsule())
         }
     }

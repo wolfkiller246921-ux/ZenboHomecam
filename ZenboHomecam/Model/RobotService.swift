@@ -21,6 +21,8 @@ final class RobotService: ObservableObject {
 
     @Published var connected = false
     @Published var message = "还没连上机器人网页服务"
+    /// 机器人自己的时钟（毫秒）。用来和家长监护账本里的 mode_start_time 对齐。
+    @Published var robotNowMs: Double = 0
 
     // Music
     @Published var query = "儿歌"
@@ -144,11 +146,19 @@ final class RobotService: ObservableObject {
         }
     }
 
-    func refreshRobot() async {        guard let api else { return }
+    func refreshRobot() async {
+        guard let api else { return }
         if let health = try? await api.get("/health") {
             robotVersion = health["version"] as? String ?? ""
             battery = health["batt"] as? Int ?? 0
             charging = health["charging"] as? Bool ?? false
+            // 【2026-12-10】机器人自己的时钟。家长监护的 mode_start_time 是它写的，
+            // 用手机时钟去减会偏；两边都用这个钟，剩余时间才准。
+            if let n = health["now"] as? NSNumber {
+                robotNowMs = n.doubleValue
+            } else if let n = health["now"] as? Double {
+                robotNowMs = n
+            }
             if let free = health["diskFree"] as? Int {
                 diskFree = String(format: "%.1f GB", Double(free) / 1_073_741_824)
             }
