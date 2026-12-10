@@ -14,6 +14,7 @@ struct SkillsView: View {
         List {
             stopSection
             saySection
+            remindSection
             if !reply.isEmpty {
                 Section {
                     Text(reply)
@@ -98,6 +99,32 @@ struct SkillsView: View {
         }
     }
 
+    /// 提醒：官方 `com.asus.robot.reminder` 已禁用，这里用我们自己的实现
+    /// （AlarmManager 定时 + 悬浮窗，重启后会自动重挂）。
+    private var remindSection: some View {
+        Section {
+            Stepper(value: $more.remindMinutes, in: 1...720, step: 5) {
+                Text("\(more.remindMinutes) 分钟后")
+                    .font(.callout.weight(.medium))
+            }
+            TextField("提醒什么（比如：喝水）", text: $more.remindText)
+            Button {
+                Task { reply = await more.setReminder() }
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "bell.badge")
+                    Text("定这个提醒")
+                    Spacer()
+                }
+            }
+            .disabled(more.remindText.trimmingCharacters(in: .whitespaces).isEmpty)
+        } header: {
+            Text("提醒（自己实现的）")
+        } footer: {
+            Text("官方的提醒程序已停用。定下来会立刻在机器人屏幕上弹一个倒计时窗，到点变成「已过多久」，点「知道了」才消失；机器人重启也会重新挂上。")
+        }
+    }
+
     private var saySection: some View {
         Section {
             TextField("要念的文字", text: $more.sayText, axis: .vertical)
@@ -169,7 +196,8 @@ struct SkillsView: View {
     /// 念文字那两条已经由上面的输入框承担，这里不再重复列一遍。
     private var visibleGroups: [SkillGroup] {
         more.skillGroups.compactMap { group in
-            let items = group.items.filter { $0.kind != "say" }
+            // say / remind 都有自己的输入区，不在列表里重复出现
+            let items = group.items.filter { $0.kind != "say" && $0.kind != "remind" }
             return items.isEmpty ? nil : SkillGroup(name: group.name, items: items)
         }
     }

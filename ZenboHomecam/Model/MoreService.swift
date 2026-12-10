@@ -85,6 +85,11 @@ final class MoreService: ObservableObject {
     @Published var sayText = ""
     @Published var sayMessage = ""
 
+    /// 提醒（自写）：官方 `com.asus.robot.reminder` 已经在机器人上 pm disable，
+    /// 这边直接调 8765 `/remind`，走的是 AlarmManager + 我们自己的悬浮窗。
+    @Published var remindMinutes = 20
+    @Published var remindText = ""
+
     // 相册
     @Published var photos: [PhotoItem] = []
     @Published var albumMessage = ""
@@ -256,6 +261,28 @@ final class MoreService: ObservableObject {
         } catch {
             albumMessage = error.localizedDescription
             return nil
+        }
+    }
+
+    // MARK: 提醒（自写）
+
+    /// 定一个提醒。官方提醒程序 `com.asus.robot.reminder` 已在机器人上禁用，
+    /// 这条走我们自己的实现：AlarmManager 定时 + 悬浮窗，重启会自动重挂。
+    @discardableResult
+    func setReminder() async -> String {
+        let what = remindText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !what.isEmpty else { return "先写提醒什么" }
+        guard let api else { return "还没连上机器人 8765" }
+        do {
+            let r = try await api.post("/remind", form: ["min": "\(remindMinutes)", "text": what])
+            let ok = r["ok"] as? Bool ?? false
+            let say = r["say"] as? String ?? r["msg"] as? String ?? ""
+            let msg = ok ? (say.isEmpty ? "定好了" : say) : "没成功：\(say)"
+            lastSkillSay = msg
+            if ok { remindText = "" }
+            return msg
+        } catch {
+            return "没成功：\(error.localizedDescription)"
         }
     }
 
