@@ -37,6 +37,46 @@ enum DataChannelCommands {
         static let takePicture = "TAKE_PICTURE"
         static let backToCharger = "BACK_CHARGING_SEAT"
         static let cancelBackToCharger = "BACK_CHARGING_CANCEL"
+        static let cancelDestination = "GO_TO_DESTINATION_CANCEL"
+    }
+
+    /// Ask the robot to say something out loud. Single-level JSON, the way
+    /// `CommonUtils.createJSONString("SPEAK_OUT", text)` builds it.
+    enum Speak {
+        static func text(_ value: String) -> String {
+            guard let data = try? JSONSerialization.data(withJSONObject: ["SPEAK_OUT": value]),
+                  let text = String(data: data, encoding: .utf8) else {
+                return "{\"SPEAK_OUT\":\"\"}"
+            }
+            return text
+        }
+    }
+
+    /// Call recording runs on the robot, not on the phone.
+    enum Record {
+        static let start = "data_channel_message_remote_record_recording"
+        static let pause = "data_channel_message_remote_record_pause"
+        static let stop = "data_channel_message_remote_record_stop"
+        /// Stop without keeping the file.
+        static let discard = "DATA_CHANNEL_MESSAGE_REMOTE_RECORD_STOP_WHILE_NOT_SAVE"
+    }
+
+    /// The robot has two camera feeds; this switches between them. Unverified.
+    enum Camera {
+        static func change(_ value: Bool) -> String {
+            guard let data = try? JSONSerialization.data(
+                withJSONObject: ["data_channel_message_home_camera_change": value ? "true" : "false"]
+            ), let text = String(data: data, encoding: .utf8) else {
+                return "{\"data_channel_message_home_camera_change\":\"true\"}"
+            }
+            return text
+        }
+    }
+
+    /// Robot to phone. Direction is unverified, so it is only logged and used as
+    /// a hint that the call is over.
+    enum Sdk {
+        static let hangup = "asus_webrtc_sdk_hangup_call"
     }
 
     enum Heartbeat {

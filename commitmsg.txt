@@ -1,1 +1,25 @@
-Use the supported frame rate ranges for the capture fps
+Split call entries, add call feedback, two screens, and the official tools
+
+L1: the home tab now has two entries, 看家 and 视频电话, and the call itself has
+a stage machine. Calling no longer jumps into the call screen: a waiting screen
+counts up, offers 取消, and tells the user what is missing. Twenty seconds
+without receive_call_ready means no answer: it says so and hangs up, because a
+robot left half-open makes the next call look busy. Eight seconds without a
+picture says 已接 but keeps waiting. A thirty second ICE drop ends the call.
+Connected now requires ICE plus a real remote video track; answer_signal is only
+logged because the fake cloud sends it on its own.
+
+L2: 看家 keeps the sticks and gains the official tool row. 视频电话 gets its own
+screen: full-screen robot, local camera preview, mic, speaker, front/back switch,
+camera off, hangup, call timer, no sticks and no data-channel commands. A video
+call always sends the phone camera.
+
+L3: speak out, record start/stop, back to charger with a confirmation, read-only
+map sheet, separate mic and speaker, battery and call timer. The robot hangup
+command is recognised on the data channel.
+
+Also fixes two real bugs: the strategy default was 1, which after the prune means
+E (no data channel, no remote control) on a fresh install, and the out-of-range
+fallback did the same. Both point at B now.
+
+Version 0.5.0 (build 3).

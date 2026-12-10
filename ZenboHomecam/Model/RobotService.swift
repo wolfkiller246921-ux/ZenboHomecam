@@ -73,6 +73,11 @@ final class RobotService: ObservableObject {
     /// runs the DDR at full speed, and we keep sending heartbeats.
     @Published var callBoost = false
 
+    // Map, read-only. Never call /mapstart / /mapstop / /maprescan from here.
+    @Published var mapImage: UIImage?
+    @Published var mapMessage = ""
+    @Published var mapRaw = ""
+
     private var api: RobotWebAPI?
     private var pollTask: Task<Void, Never>?
     private var qrTask: Task<Void, Never>?
@@ -139,6 +144,45 @@ final class RobotService: ObservableObject {
             nasBase = cfg["nas"] as? String ?? nasBase
         }
         await refreshSysInfo()
+    }
+
+    /// Battery and charging only, cheap enough to poll from the call screen.
+    func refreshHealth() async {
+        guard let api else { return }
+        guard let health = try? await api.get("/health") else { return }
+        battery = health["batt"] as? Int ?? battery
+        charging = health["charging"] as? Bool ?? charging
+        robotVersion = health["version"] as? String ?? robotVersion
+    }
+
+    /// Read-only map view. `mapimg` returns 404 until the robot has a snapshot.
+    func loadMap() async {
+        guard let api else {
+            mapMessage = "还没连上 8765，去设置里改机器人 IP"
+            return
+        }
+        if let body = try? await api.data("/mapimg"), let image = UIImage(data: body) {
+            mapImage = image
+            mapMessage = ""
+        } else {
+            mapImage = nil
+            mapMessage = "机器人还没有地图快照（/mapimg 返回 404）"
+        }
+        if let state = try? await api.get("/map") {
+            mapRaw = Self.pretty(state)
+        } else {
+            mapRaw = ""
+        }
+    }
+
+    private static func pretty(_ object: [String: Any]) -> String {
+        guard let data = try? JSONSerialization.data(
+            withJSONObject: object,
+            options: [.prettyPrinted, .sortedKeys]
+        ), let text = String(data: data, encoding: .utf8) else {
+            return ""
+        }
+        return text
     }
 
     /// Robot load, so a laggy call can be blamed on the robot instead of guessed.

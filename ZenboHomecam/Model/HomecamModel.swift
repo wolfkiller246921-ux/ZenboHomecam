@@ -29,6 +29,34 @@ enum LinkPhase: Equatable {
     }
 }
 
+/// Where the call itself is. Kept apart from `LinkPhase`: one is about the
+/// signalling socket, the other about the call the user started.
+///
+/// `.connected` needs real evidence — ICE connected *and* a remote video track.
+/// The fake cloud sends `answer_signal` on its own, so that event proves nothing.
+enum CallStage: Equatable {
+    case idle
+    case dialing
+    case robotReady
+    case connected
+    /// Robot answered but no picture after eight seconds. Keep waiting.
+    case mediaTimeout
+    case failed(String)
+
+    /// The waiting screen: dialling, robot answered, or answered without video.
+    var isWaiting: Bool {
+        switch self {
+        case .dialing, .robotReady, .mediaTimeout: return true
+        case .idle, .connected, .failed: return false
+        }
+    }
+
+    var showsCallScreen: Bool {
+        if case .connected = self { return true }
+        return false
+    }
+}
+
 @MainActor
 final class HomecamModel: ObservableObject {
     @Published var settings: AppSettings
@@ -47,6 +75,30 @@ final class HomecamModel: ObservableObject {
     /// refuses to drive then and shows 充电中无法移动.
     @Published var robotCharging = false
     @Published var robotNotice: String?
+
+    // MARK: - Call state
+
+    @Published var stage: CallStage = .idle
+    /// Shown on the idle screen and on the waiting screen: why the call stopped
+    /// or what is still missing. Cleared when a new call starts.
+    @Published var callIssue: String?
+    /// Set when the outgoing `call` is actually emitted; the waiting screen
+    /// counts up from here.
+    @Published var dialStartedAt: Date?
+    /// Set when the call really connects; the in-call timer counts from here.
+    @Published var connectedAt: Date?
+    @Published var iceConnected = false
+    @Published var micOn = false
+    @Published var localVideoTrack: RTCVideoTrack?
+    @Published var localCameraOn = true
+    @Published var recording = false
+    @Published var recordStartedAt: Date?
+
+    private var answerTimer: Task<Void, Never>?
+    private var mediaTimer: Task<Void, Never>?
+    private var dropTimer: Task<Void, Never>?
+    /// Bumped by every hangup, so a pending re-dial can tell it was overtaken.
+    private var hangupSerial = 0
 
     private var client: EngineIO3Client?
     private var mediaSession: HomecamMediaSession?
@@ -70,11 +122,15 @@ final class HomecamModel: ObservableObject {
         phase == .authenticated && !settings.robotUID.trimmingCharacters(in: .whitespaces).isEmpty
     }
 
+    /// True from the moment the call is emitted until it is torn down. Drives
+    /// the keep-awake flag and the background task.
     var isInCall: Bool {
-        switch phase {
-        case .calling, .robotReady, .answered: return true
-        default: return false
-        }
+        stage != .idle
+    }
+
+    /// The two entry buttons and the tab bar are hidden while this is true.
+    var inCallFlow: Bool {
+        stage.isWaiting || stage.showsCallScreen
     }
 
     var connectTitle: String {
@@ -124,11 +180,14 @@ final class HomecamModel: ObservableObject {
         authContinuation?.resume(throwing: CancellationError())
         authContinuation = nil
         intentionalClose = true
+        cancelTimers()
         if currentRoom != nil {
             sendHangup()
         }
         closeMedia()
         currentRoom = nil
+        resetCallState()
+        stage = .idle
         UIApplication.shared.isIdleTimerDisabled = false
         let socket = client
         client = nil
@@ -142,16 +201,24 @@ final class HomecamModel: ObservableObject {
         }
     }
 
-    func startCall() {
+    func startCall(style: CallStyle) {
         guard canCall, let client else { return }
+        settings.callStyle = style
+        settings.save()
         let robot = settings.robotUID.trimmingCharacters(in: .whitespaces)
         let room = CallSignaling.roomName()
         let strategy = MediaStrategy.at(settings.strategy)
+        cancelTimers()
+        resetCallState()
         currentRoom = room
         phase = .calling
+        stage = .dialing
         UIApplication.shared.isIdleTimerDisabled = true
         ensureMediaSession()
-        log("本次策略 \(strategy.title)：\(strategy.detail)", .info)
+        log("开始\(style.title)，策略 \(strategy.title)", .info)
+        if style == .videoCall {
+            log("视频电话：机器人不在桌面时，要有人点它屏幕上「接听」或说「接听」", .info)
+        }
         // The robot may blacklist a caller right after a hangup, so the pre-call
         // hangup is a switch, not a default.
         if settings.hangupBeforeCall {
@@ -160,33 +227,67 @@ final class HomecamModel: ObservableObject {
             log("呼叫前先挂断一次（开关已开）", .info)
             Task { [weak self] in
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
-                guard let self, self.phase == .calling, let socket = self.client else { return }
+                guard let self, self.stage == .dialing, let socket = self.client else { return }
                 self.emitCall(on: socket, robot: robot, room: room)
-                self.signalNote = "房间 \(room)。假云端应把 gcm_action=rtc_phone_call 推给机器人。"
+                self.signalNote = "房间 \(room)。等 receive_call_ready。"
+                self.armAnswerTimer()
             }
         } else {
             emitCall(on: client, robot: robot, room: room)
-            signalNote = "房间 \(room)。假云端应把 gcm_action=rtc_phone_call 推给机器人。"
+            signalNote = "房间 \(room)。等 receive_call_ready。"
+            armAnswerTimer()
         }
     }
 
     private func emitCall(on socket: EngineIO3Client, robot: String, room: String) {
         let extra = CallSignaling.extraJSON(style: settings.callStyle, cusId: cusId, robotUID: robot)
         socket.emit(event: "call", args: [robot, room, extra, NSNull()])
+        dialStartedAt = Date()
     }
 
-    func hangup() {
+    private func resetCallState() {
+        callIssue = nil
+        dialStartedAt = nil
+        connectedAt = nil
+        iceConnected = false
+        micOn = false
+        speakerOn = false
+        localCameraOn = true
+        recording = false
+        recordStartedAt = nil
+        robotCharging = false
+        robotNotice = nil
+    }
+
+    func hangup(quiet: Bool = false) {
+        hangupSerial += 1
+        cancelTimers()
         sendHangup()
         closeMedia()
         currentRoom = nil
-        speakerOn = false
-        robotCharging = false
-        robotNotice = nil
+        resetCallState()
+        stage = .idle
         UIApplication.shared.isIdleTimerDisabled = false
         if phase != .idle && !phase.isFailed {
             phase = client == nil ? .idle : .authenticated
         }
-        signalNote = "已挂断"
+        if !quiet {
+            signalNote = "已挂断"
+        }
+    }
+
+    /// The robot answered nothing and the twenty seconds ran out. Hang up so the
+    /// robot's peer connection closes; otherwise the next call is treated as busy.
+    private func finishNoAnswer() {
+        log("20 秒没收到 receive_call_ready，按未接听处理", .error)
+        hangup(quiet: true)
+        callIssue = "机器人没有接听。视频电话可能要在机器人屏幕上点「接听」；看家请检查假云端和 MQTT。"
+    }
+
+    private func finishDrop() {
+        log("连接中断 30 秒没恢复，挂断", .error)
+        hangup(quiet: true)
+        callIssue = "连接中断（30 秒没能恢复）。"
     }
 
     func holdHead(_ command: String) {
@@ -225,27 +326,172 @@ final class HomecamModel: ObservableObject {
         mediaSession?.sendCommand(DataChannelCommands.plain(DataChannelCommands.Action.takePicture))
     }
 
+    // MARK: - Call timers
+
+    /// T1: twenty seconds without `receive_call_ready` means the robot refused
+    /// or never got the call. Nothing on the signalling channel reports that.
+    private func armAnswerTimer() {
+        answerTimer?.cancel()
+        answerTimer = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 20_000_000_000)
+            guard let self, !Task.isCancelled, self.stage == .dialing else { return }
+            self.finishNoAnswer()
+        }
+    }
+
+    /// T2: the robot said it is ready but no picture arrived.
+    private func armMediaTimer() {
+        mediaTimer?.cancel()
+        mediaTimer = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 8_000_000_000)
+            guard let self, !Task.isCancelled, self.stage == .robotReady else { return }
+            self.stage = .mediaTimeout
+            self.callIssue = "已接听，但画面还没到。可能机器人没推视频，或 ICE 没通。"
+            self.log("8 秒没等到画面", .error)
+        }
+    }
+
+    /// T3: ICE dropped. The official app waits thirty seconds before giving up.
+    private func startDropWatcher() {
+        guard dropTimer == nil else { return }
+        dropTimer = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 30_000_000_000)
+            guard let self, !Task.isCancelled, !self.iceConnected, self.stage != .idle else { return }
+            self.finishDrop()
+        }
+    }
+
+    private func cancelDropWatcher() {
+        dropTimer?.cancel()
+        dropTimer = nil
+    }
+
+    private func cancelTimers() {
+        answerTimer?.cancel()
+        answerTimer = nil
+        mediaTimer?.cancel()
+        mediaTimer = nil
+        cancelDropWatcher()
+    }
+
+    private func handleIce(_ state: RTCIceConnectionState) {
+        switch state {
+        case .connected, .completed:
+            iceConnected = true
+            cancelDropWatcher()
+            enterConnectedIfReady()
+        case .disconnected, .failed:
+            guard stage != .idle else { return }
+            iceConnected = false
+            startDropWatcher()
+        case .new, .checking, .closed, .count:
+            break
+        @unknown default:
+            break
+        }
+    }
+
+    /// Connected needs both halves: ICE is up and the robot's picture arrived.
+    /// `answer_signal` is deliberately not part of this — the fake cloud sends it
+    /// on its own, so it proves nothing.
+    private func enterConnectedIfReady() {
+        guard iceConnected, remoteVideoTrack != nil else { return }
+        guard stage == .dialing || stage == .robotReady || stage == .mediaTimeout else { return }
+        cancelTimers()
+        stage = .connected
+        connectedAt = Date()
+        callIssue = nil
+        signalNote = "已接通。"
+        log("ICE 已连通且收到画面，进入通话界面", .info)
+    }
+
     func toggleFastMove() {
         fastMove.toggle()
     }
 
-    /// Starts muted, like the official app. The speaker button opens it.
+    /// Starts muted, like the official app. The speaker button opens the robot's
+    /// voice, the mic button opens ours; the official screen has both.
     func toggleSpeaker() {
         speakerOn.toggle()
         mediaSession?.setSpeaker(speakerOn)
-        log("喇叭 \(speakerOn ? "开" : "关")", .info)
+        log("扬声器 \(speakerOn ? "开" : "关")", .info)
+    }
+
+    func toggleMic() {
+        micOn.toggle()
+        mediaSession?.setMic(micOn)
+        log("麦克风 \(micOn ? "开" : "关")", .info)
+    }
+
+    // MARK: - Extra commands the official home-camera screen has
+
+    func speakOut(_ text: String) {
+        let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !value.isEmpty else { return }
+        mediaSession?.sendCommand(DataChannelCommands.Speak.text(value))
+        log("喊话：\(value)", .outbound)
+    }
+
+    func backToCharger() {
+        mediaSession?.sendCommand(DataChannelCommands.plain(DataChannelCommands.Action.backToCharger))
+        log("让机器人回充电座", .outbound)
+    }
+
+    func cancelBackToCharger() {
+        mediaSession?.sendCommand(DataChannelCommands.plain(DataChannelCommands.Action.cancelBackToCharger))
+        log("取消回充", .outbound)
+    }
+
+    func toggleRecord() {
+        if recording {
+            stopRecord(save: true)
+        } else {
+            mediaSession?.sendCommand(DataChannelCommands.plain(DataChannelCommands.Record.start))
+            recording = true
+            recordStartedAt = Date()
+            log("开始录像（录在机器人本地）", .outbound)
+        }
+    }
+
+    func stopRecord(save: Bool) {
+        guard recording else { return }
+        let command = save ? DataChannelCommands.Record.stop : DataChannelCommands.Record.discard
+        mediaSession?.sendCommand(DataChannelCommands.plain(command))
+        recording = false
+        recordStartedAt = nil
+        log(save ? "停止录像并保存" : "停止录像且不保存", .outbound)
+    }
+
+    func switchHomeCamera() {
+        mediaSession?.sendCommand(DataChannelCommands.Camera.change(true))
+        log("切换机器人摄像头（未验证）", .outbound)
+    }
+
+    func setLocalCamera(on: Bool) {
+        localCameraOn = on
+        mediaSession?.setLocalCamera(on: on)
+        log("本机画面 \(on ? "开" : "关")", .outbound)
+    }
+
+    func switchLocalCamera() {
+        mediaSession?.switchCamera()
+        log("切换手机前后摄像头", .outbound)
     }
 
     /// The two pills in the official top bar re-dial with the other call type.
+    /// The robot de-duplicates calls that arrive within two seconds of the last
+    /// one, so the gap has to be longer than that.
     func switchCallStyle(to style: CallStyle) {
         guard settings.callStyle != style else { return }
-        settings.callStyle = style
-        settings.save()
-        log("切换到\(style.title)，重新拨号", .info)
-        hangup()
+        log("切换到\(style.title)，2.5 秒后重新拨号", .info)
+        hangup(quiet: true)
+        // If the user hangs up again while waiting, this serial moves on and the
+        // pending re-dial gives up instead of calling out of nowhere.
+        let serial = hangupSerial
         Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 1_200_000_000)
-            self?.startCall()
+            try? await Task.sleep(nanoseconds: 2_500_000_000)
+            guard let self, self.hangupSerial == serial, self.stage == .idle else { return }
+            self.startCall(style: style)
         }
     }
 
@@ -404,20 +650,31 @@ final class HomecamModel: ObservableObject {
         case "receive_call_ready":
             guard currentRoom != nil else { return }
             phase = .robotReady
-            signalNote = "机器人已就绪，正在发送 offer。"
+            if stage == .dialing {
+                answerTimer?.cancel()
+                answerTimer = nil
+                stage = .robotReady
+                armMediaTimer()
+            }
+            signalNote = "机器人已就绪，正在建流。"
             ensureMediaSession()
             mediaSession?.startOfferIfNeeded()
         case "answer_signal":
             guard currentRoom != nil else { return }
             phase = .answered
-            signalNote = "收到 answer_signal。画面和遥控走这条 WebRTC，不走 8765。"
+            // The fake cloud sends this 1.2 s after receive_call, so it says
+            // nothing about whether anyone picked up.
+            signalNote = "收到 answer_signal（假云端代发，不作接通依据）"
         case "answer_client_ready":
             signalNote = "收到 answer_client_ready，开始建流。"
             ensureMediaSession()
             mediaSession?.startOfferIfNeeded()
         case "hangup":
+            cancelTimers()
             closeMedia()
             currentRoom = nil
+            resetCallState()
+            stage = .idle
             UIApplication.shared.isIdleTimerDisabled = false
             if client != nil {
                 phase = .authenticated
@@ -444,10 +701,13 @@ final class HomecamModel: ObservableObject {
         authContinuation = nil
         waiter?.resume(throwing: CloudError(message))
         intentionalClose = true
+        cancelTimers()
         closeMedia()
         client?.close()
         client = nil
         currentRoom = nil
+        resetCallState()
+        stage = .idle
         UIApplication.shared.isIdleTimerDisabled = false
         phase = .failed(message)
         signalNote = message
@@ -475,10 +735,31 @@ final class HomecamModel: ObservableObject {
                 self?.remoteVideoTrack = track
                 if track != nil {
                     self?.signalNote = "已接到机器人画面。按住转头或行走，松开即停。"
+                    self?.enterConnectedIfReady()
                 }
             }
         }
-        session.sendLocalVideo = settings.sendLocalVideo
+        // A video call always sends the phone camera; a home-camera call only
+        // sends it when the settings switch is on.
+        session.sendLocalVideo = settings.callStyle == .videoCall || settings.sendLocalVideo
+        session.onLocalVideoTrack = { [weak self] track in
+            Task { @MainActor in
+                self?.localVideoTrack = track
+            }
+        }
+        session.onIceState = { [weak self] state in
+            Task { @MainActor in
+                self?.handleIce(state)
+            }
+        }
+        session.onFailure = { [weak self] message in
+            Task { @MainActor in
+                guard let self else { return }
+                self.log(message, .error)
+                self.hangup(quiet: true)
+                self.callIssue = message
+            }
+        }
         session.onDataChannelOpen = { [weak self] open in
             Task { @MainActor in
                 self?.dataChannelReady = open
@@ -530,7 +811,10 @@ final class HomecamModel: ObservableObject {
         mediaSession?.close()
         mediaSession = nil
         remoteVideoTrack = nil
+        localVideoTrack = nil
         dataChannelReady = false
+        recording = false
+        recordStartedAt = nil
     }
 
     private func signalingText(_ args: [Any]) -> String {

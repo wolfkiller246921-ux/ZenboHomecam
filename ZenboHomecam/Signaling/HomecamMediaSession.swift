@@ -40,6 +40,13 @@ final class HomecamMediaSession: NSObject {
     /// Live receive-side numbers, so a laggy picture can be explained instead of
     /// guessed at.
     var onStats: ((VideoStats) -> Void)?
+    /// ICE state is the only trustworthy "we are really connected" signal,
+    /// because the fake cloud sends `answer_signal` on its own.
+    var onIceState: ((RTCIceConnectionState) -> Void)?
+    /// Fatal trouble: the robot hung up over the data channel, or ICE failed.
+    var onFailure: ((String) -> Void)?
+    /// The local camera track, so the video-call screen can show a preview.
+    var onLocalVideoTrack: ((RTCVideoTrack?) -> Void)?
 
     private let strategy: MediaStrategy
     private let useStun: Bool
@@ -59,6 +66,10 @@ final class HomecamMediaSession: NSObject {
     private var localAudioTrack: RTCAudioTrack?
     private var localStream: RTCMediaStream?
     private var localCapturer: RTCCameraVideoCapturer?
+    private var localVideoTrack: RTCVideoTrack?
+    private var localVideoSource: RTCVideoSource?
+    private var capturePosition: AVCaptureDevice.Position = .front
+    private var captureRunning = false
     private var started = false
     private var localOfferSet = false
     private var hasRemoteDescription = false
@@ -119,9 +130,14 @@ final class HomecamMediaSession: NSObject {
             self.videoTrack = nil
             self.remoteAudioTrack = nil
             self.speakerOn = false
+            self.micOn = false
             self.stopStats()
             self.localCapturer?.stopCapture()
             self.localCapturer = nil
+            self.captureRunning = false
+            self.localVideoTrack = nil
+            self.localVideoSource = nil
+            self.onLocalVideoTrack?(nil)
             self.localChannel?.delegate = nil
             self.remoteChannel?.delegate = nil
             self.localChannel?.close()
@@ -166,7 +182,7 @@ final class HomecamMediaSession: NSObject {
         if strategy.includeAudio {
             let audioSource = factory.audioSource(with: nil)
             let audioTrack = factory.audioTrack(with: audioSource, trackId: "ARDAMSa0")
-            audioTrack.isEnabled = speakerOn
+            audioTrack.isEnabled = micOn
             localAudioTrack = audioTrack
             stream.addAudioTrack(audioTrack)
         }
@@ -174,6 +190,9 @@ final class HomecamMediaSession: NSObject {
             let videoSource = factory.videoSource()
             let localVideo = factory.videoTrack(with: videoSource, trackId: "ARDAMSv0")
             stream.addVideoTrack(localVideo)
+            localVideoTrack = localVideo
+            localVideoSource = videoSource
+            onLocalVideoTrack?(localVideo)
             if sendLocalVideo {
                 startSendingCamera(source: videoSource)
             }
@@ -569,9 +588,59 @@ final class HomecamMediaSession: NSObject {
     /// Turn on the phone camera and feed it into the same video track, so the
     /// robot's callee screen has something to render on its end.
     private func startSendingCamera(source: RTCVideoSource) {
+        if let capturer = localCapturer {
+            if !captureRunning {
+                startCapture(capturer: capturer, device: nil)
+            }
+            return
+        }
         let capturer = RTCCameraVideoCapturer(delegate: source)
+        localCapturer = capturer
+        startCapture(capturer: capturer, device: nil)
+    }
+
+    func setLocalCamera(on: Bool) {
+        onMain { [weak self] in
+            guard let self else { return }
+            if on {
+                guard let source = self.localVideoSource else {
+                    self.onLog?("双向视频：没有本地视频轨，开不了摄像头")
+                    return
+                }
+                self.startSendingCamera(source: source)
+            } else {
+                self.localCapturer?.stopCapture()
+                self.captureRunning = false
+                self.onLog?("双向视频：已关掉手机摄像头")
+            }
+        }
+    }
+
+    /// Front and back are separate devices, so the capture has to stop before
+    /// the new one starts.
+    func switchCamera() {
+        onMain { [weak self] in
+            guard let self, let capturer = self.localCapturer, self.captureRunning else {
+                self?.onLog?("双向视频：摄像头没开，先开再切")
+                return
+            }
+            let devices = RTCCameraVideoCapturer.captureDevices()
+            let want: AVCaptureDevice.Position = self.capturePosition == .front ? .back : .front
+            guard let device = devices.first(where: { $0.position == want })
+                    ?? devices.first(where: { $0.position != self.capturePosition }) else {
+                self.onLog?("双向视频：没有另一个摄像头")
+                return
+            }
+            capturer.stopCapture()
+            self.startCapture(capturer: capturer, device: device)
+        }
+    }
+
+    private func startCapture(capturer: RTCCameraVideoCapturer, device wanted: AVCaptureDevice?) {
         let devices = RTCCameraVideoCapturer.captureDevices()
-        guard let device = devices.first(where: { $0.position == .front }) ?? devices.first else {
+        guard let device = wanted
+            ?? devices.first(where: { $0.position == capturePosition })
+            ?? devices.first else {
             onLog?("双向视频：没找到摄像头")
             return
         }
@@ -588,14 +657,16 @@ final class HomecamMediaSession: NSObject {
         }
         let maxRate = format.videoSupportedFrameRateRanges.map(\.maxFrameRate).max() ?? 30
         let fps = min(30, max(15, Int(maxRate)))
+        capturePosition = device.position
+        captureRunning = true
         capturer.startCapture(with: device, format: format, fps: fps) { [weak self] error in
             if let error {
                 self?.onMain { self?.onLog?("双向视频启动失败：\(error.localizedDescription)") }
             }
         }
-        localCapturer = capturer
         let chosen = size(of: format)
-        onLog?("双向视频：手机摄像头 \(chosen.width)×\(chosen.height) @\(fps)fps")
+        let which = device.position == .front ? "前" : "后"
+        onLog?("双向视频：手机\(which)摄 \(chosen.width)×\(chosen.height) @\(fps)fps")
     }
 
     private func size(of format: AVCaptureDevice.Format) -> CMVideoDimensions {
@@ -611,20 +682,29 @@ final class HomecamMediaSession: NSObject {
         }
     }
 
-    /// One switch silences both ways, the way the official app behaves: stop
-    /// playing the robot, stop sending our microphone, and tell the robot so it
-    /// can drop the call audio too.
+    /// Speaker only: stop playing the robot and tell it so it can drop the call
+    /// audio on its side. The microphone is a separate button now, the way the
+    /// official app splits `hc_btn_..._mic` from `hc_btn_..._switch_speaker`.
     func setSpeaker(_ on: Bool) {
         onMain { [weak self] in
             guard let self else { return }
             self.speakerOn = on
             self.remoteAudioTrack?.isEnabled = on
-            self.localAudioTrack?.isEnabled = on
             self.emitOrdered([
                 ("type", .string("audio_media_status")),
                 ("enable", .bool(on)),
             ])
-            self.onLog?("声音 \(on ? "开" : "关")：本机麦克风与机器人声音同时\(on ? "恢复" : "静音")")
+            self.onLog?("扬声器 \(on ? "开" : "关")")
+        }
+    }
+
+    /// Microphone only: stop sending our own voice.
+    func setMic(_ on: Bool) {
+        onMain { [weak self] in
+            guard let self else { return }
+            self.micOn = on
+            self.localAudioTrack?.isEnabled = on
+            self.onLog?("麦克风 \(on ? "开" : "关")")
         }
     }
 
@@ -634,6 +714,7 @@ final class HomecamMediaSession: NSObject {
     }
 
     var speakerOn = false
+    var micOn = false
     /// Send the phone camera to the robot.
     var sendLocalVideo = false
 
@@ -746,6 +827,7 @@ extension HomecamMediaSession: RTCPeerConnectionDelegate {
     func peerConnection(_ peerConnection: RTCPeerConnection, didChange newState: RTCIceConnectionState) {
         onMain { [weak self] in
             self?.onLog?("ICE \(Self.iceName(newState))")
+            self?.onIceState?(newState)
         }
     }
 
@@ -824,6 +906,9 @@ extension HomecamMediaSession: RTCDataChannelDelegate {
             guard let self else { return }
             if text.contains(DataChannelCommands.Heartbeat.fromRobot) {
                 self.sendData(DataChannelCommands.Heartbeat.response, logSend: false)
+            } else if text.contains(DataChannelCommands.Sdk.hangup) {
+                self.onLog?("DC ← 机器人要求挂断")
+                self.onFailure?("机器人挂断了通话")
             } else {
                 self.onLog?("DC ← \(text.prefix(80))")
                 self.onStatus?(text)

@@ -9,6 +9,10 @@ struct CallScreen: View {
     @EnvironmentObject private var robot: RobotService
     @Environment(\.scenePhase) private var scenePhase
     @State private var showLog = false
+    @State private var showMap = false
+    @State private var showSpeak = false
+    @State private var speakText = ""
+    @State private var confirmCharge = false
     @State private var moveKey: String?
     @State private var headKey: String?
 
@@ -65,6 +69,7 @@ struct CallScreen: View {
                 Task { await robot.stopVideo() }
             }
             Task { await robot.beginCallBoost() }
+            Task { await robot.refreshHealth() }
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active && model.isInCall {
@@ -90,6 +95,30 @@ struct CallScreen: View {
                     }
             }
         }
+        .sheet(isPresented: $showMap) {
+            MapSheet()
+        }
+        .alert("喊话", isPresented: $showSpeak) {
+            TextField("要让机器人说的话", text: $speakText)
+            Button("发送") {
+                model.speakOut(speakText)
+                speakText = ""
+            }
+            Button("取消", role: .cancel) { speakText = "" }
+        } message: {
+            Text("机器人会用它的喇叭说出这句话。")
+        }
+        .confirmationDialog("让机器人回充电座？", isPresented: $confirmCharge, titleVisibility: .visible) {
+            Button("回充电座", role: .destructive) {
+                model.backToCharger()
+            }
+            Button("取消回充") {
+                model.cancelBackToCharger()
+            }
+            Button("先不动", role: .cancel) {}
+        } message: {
+            Text("机器人会自己开回充电座，路上有人或东西时不要用。")
+        }
     }
 
     // MARK: - Top
@@ -102,10 +131,15 @@ struct CallScreen: View {
                 Image(systemName: "chevron.left")
                     .font(.title3.weight(.semibold))
                     .foregroundStyle(.white)
-                    .frame(width: 44, height: 44)
+                    .frame(width: 40, height: 40)
             }
             Spacer(minLength: 0)
             HStack(spacing: 8) {
+                Button {
+                    showMap = true
+                } label: {
+                    pill("地图", icon: "map", active: false)
+                }
                 Button {
                     model.switchCallStyle(to: .homeCamera)
                 } label: {
@@ -120,13 +154,27 @@ struct CallScreen: View {
                 }
             }
             Spacer(minLength: 0)
-            Button {
-                showLog = true
-            } label: {
-                Image(systemName: "doc.text.magnifyingglass")
-                    .font(.subheadline)
-                    .foregroundStyle(.white.opacity(0.85))
-                    .frame(width: 44, height: 44)
+            HStack(spacing: 10) {
+                CallTimer(since: model.connectedAt)
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.white.opacity(0.8))
+                if robot.connected {
+                    HStack(spacing: 2) {
+                        Image(systemName: robot.charging ? "bolt.fill" : "battery.75")
+                            .font(.caption2)
+                        Text("\(robot.battery)%")
+                            .font(.caption.monospacedDigit())
+                    }
+                    .foregroundStyle(.white.opacity(0.8))
+                }
+                Button {
+                    showLog = true
+                } label: {
+                    Image(systemName: "doc.text.magnifyingglass")
+                        .font(.subheadline)
+                        .foregroundStyle(.white.opacity(0.85))
+                        .frame(width: 40, height: 40)
+                }
             }
         }
         .padding(.horizontal, 8)
@@ -297,43 +345,51 @@ struct CallScreen: View {
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(.white)
                     .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
+                    .padding(.vertical, 6)
                     .background(Color.black.opacity(0.65), in: Capsule())
                     .overlay(Capsule().stroke(Color.orange.opacity(0.8), lineWidth: 1))
             }
-            HStack(spacing: 12) {
-                Button {
-                    model.takePicture()
-                } label: {
-                    Image(systemName: "camera.fill")
-                        .font(.title3)
-                        .foregroundStyle(.white)
-                        .frame(width: 60, height: 50)
-                        .background(Color(white: 0.22), in: Capsule())
+            if !model.dataChannelReady {
+                Text("数据通道还没开，遥控和工具条都发不出去")
+                    .font(.caption2)
+                    .foregroundStyle(.orange)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .background(Color.black.opacity(0.6), in: Capsule())
+            }
+            HStack(spacing: 8) {
+                tool(model.micOn ? "mic.fill" : "mic.slash.fill",
+                     label: "麦克风", on: model.micOn) {
+                    model.toggleMic()
                 }
-                Button {
+                tool(model.speakerOn ? "speaker.wave.2.fill" : "speaker.slash.fill",
+                     label: "扬声器", on: model.speakerOn) {
                     model.toggleSpeaker()
-                } label: {
-                    Image(systemName: model.speakerOn ? "speaker.wave.2.fill" : "speaker.slash.fill")
-                        .font(.title3)
-                        .foregroundStyle(model.speakerOn ? accent : .white)
-                        .frame(width: 60, height: 50)
-                        .background(Color(white: 0.22), in: Capsule())
                 }
-                Button {
+                tool("camera.fill", label: "拍照", on: false) {
+                    model.takePicture()
+                }
+                tool("hand.raised.fill", label: "停止", on: false) {
+                    endMove()
+                    endHead()
+                    model.releaseMove()
+                }
+                tool("text.bubble.fill", label: "喊话", on: false) {
+                    showSpeak = true
+                }
+                tool(model.recording ? "stop.circle.fill" : "record.circle",
+                     label: model.recording ? "停止录" : "录像",
+                     on: model.recording) {
+                    model.toggleRecord()
+                }
+                tool("powerplug.fill", label: "回充", on: false) {
+                    confirmCharge = true
+                }
+                tool(model.fastMove ? "hare.fill" : "tortoise.fill",
+                     label: "快慢", on: model.fastMove) {
                     model.toggleFastMove()
-                } label: {
-                    Image(systemName: model.fastMove ? "hare.fill" : "tortoise.fill")
-                        .font(.title3)
-                        .foregroundStyle(model.fastMove ? accent : .white)
-                        .frame(width: 60, height: 50)
-                        .background(Color(white: 0.22), in: Capsule())
                 }
-                Text(statusText)
-                    .font(.caption)
-                    .foregroundStyle(.white.opacity(0.75))
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .lineLimit(1)
+                Spacer(minLength: 8)
                 Button {
                     model.hangup()
                 } label: {
@@ -349,15 +405,31 @@ struct CallScreen: View {
                 }
             }
         }
-        .padding(.horizontal, 14)
+        .padding(.horizontal, 12)
     }
 
-    private var statusText: String {
-        var parts: [String] = []
-        parts.append(model.dataChannelReady ? "已遥控" : "正在连接")
-        parts.append(model.speakerOn ? "声音开" : "静音")
-        parts.append(model.fastMove ? "快" : "慢")
-        return parts.joined(separator: " · ")
+    private func tool(
+        _ icon: String,
+        label: String,
+        on: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            VStack(spacing: 2) {
+                Image(systemName: icon)
+                    .font(.system(size: 17))
+                if model.recording, label == "停止录" {
+                    CallTimer(since: model.recordStartedAt)
+                        .font(.system(size: 8).monospacedDigit())
+                } else {
+                    Text(label)
+                        .font(.system(size: 9))
+                }
+            }
+            .foregroundStyle(on ? accent : .white)
+            .frame(width: 54, height: 50)
+            .background(Color(white: 0.22), in: Capsule())
+        }
     }
 }
 

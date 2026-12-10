@@ -35,8 +35,8 @@ struct SettingsTab: View {
 
     private var bidirectionalSection: some View {
         Section {
-            Toggle("发送手机画面（双向视频）", isOn: $homecam.settings.sendLocalVideo)
-            Text("打开后机器人屏幕上会显示你手机的摄像头画面。会额外占用手机电量和上行带宽。")
+            Toggle("看家时也发送手机画面", isOn: $homecam.settings.sendLocalVideo)
+            Text("视频电话一定会发送手机画面；这个开关只管「看家」模式。发送时会额外占用手机电量和上行带宽。")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         } header: {
@@ -140,15 +140,10 @@ struct SettingsTab: View {
             TextField("机器人 ID", text: $homecam.settings.robotUID)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
-            Picker("呼叫类型", selection: $homecam.settings.callStyle) {
-                ForEach(CallStyle.allCases) { style in
-                    Text(style.title).tag(style)
-                }
-            }
         } header: {
             Text("看家 · 假云端")
         } footer: {
-            Text("看家的信令走这里，和上面的 8765 是两套。改完需要回看家页重新连接。")
+            Text("看家的信令走这里，和上面的 8765 是两套。改完需要回看家页重新连接。呼叫类型由首页的两个按钮决定。")
         }
     }
 
@@ -202,7 +197,7 @@ struct SettingsTab: View {
         } header: {
             Text("安全与调试")
         } footer: {
-            Text("策略在点「看家/呼叫」时生效。现在能用的只有 A（官方看家），其余留作对照。")
+            Text("策略在发起呼叫时生效。日常用「B 音视频+通道」；「E 只发视频」没有数据通道，只能看画面，不能遥控。")
         }
     }
 }

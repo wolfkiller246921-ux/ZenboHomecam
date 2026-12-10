@@ -78,6 +78,17 @@ final class RobotWebAPI {
         return try await send(url(path, query), method: "POST", body: Data(body.utf8))
     }
 
+    /// Raw body, for the map picture which is a JPEG, not JSON.
+    func data(_ path: String, query: [String: String] = [:]) async throws -> Data {
+        guard let url = URL(string: url(path, query)) else { throw WebError("地址无效：\(path)") }
+        var request = URLRequest(url: url)
+        request.httpMethod = "GET"
+        let (body, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse else { throw WebError("没有响应") }
+        guard http.statusCode == 200 else { throw WebError("HTTP \(http.statusCode)") }
+        return body
+    }
+
     private func url(_ path: String, _ query: [String: String]) -> String {
         guard !query.isEmpty else { return base + path }
         let items = query.map { key, value in

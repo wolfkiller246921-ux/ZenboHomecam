@@ -31,7 +31,9 @@ struct AppSettings: Codable, Equatable {
     var robotUID: String = FakeCloudIdentity.robotUID
     var callStyle: CallStyle = .homeCamera
     /// Which media strategy to use. See `MediaStrategy`.
-    var strategy: Int = 1
+    /// Must default to 0 (B): a fresh install with 1 would land on E, which has
+    /// no data channel and therefore no remote control.
+    var strategy: Int = 0
     /// The robot may blacklist a caller right after a hangup, so hanging up
     /// before every call is risky. Off by default.
     var hangupBeforeCall: Bool = false
@@ -109,7 +111,8 @@ struct MediaStrategy {
     ]
 
     static func at(_ index: Int) -> MediaStrategy {
-        guard index >= 0 && index < all.count else { return all[1] }
+        // Out-of-range must fall back to B (the working one), not to E.
+        guard index >= 0 && index < all.count else { return all[0] }
         return all[index]
     }
 }
