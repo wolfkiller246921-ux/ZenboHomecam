@@ -251,9 +251,9 @@ final class HomecamModel: ObservableObject {
         connectedAt = nil
         iceConnected = false
         micOn = false
-        // Speaker starts on, matching the official app: a new call should be
-        // audible immediately rather than after hunting for the speaker button.
-        speakerOn = true
+        // 【2026-12-10 用户要求】看家进来默认静音；视频电话仍然默认开，
+        // 否则一接起来听不到人说话（0.5.1 是为了修那个才改成 true 的）。
+        speakerOn = (settings.callStyle == .videoCall)
         localCameraOn = true
         recording = false
         recordStartedAt = nil

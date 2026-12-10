@@ -12,6 +12,7 @@ struct SkillsView: View {
 
     var body: some View {
         List {
+            stopSection
             saySection
             if !reply.isEmpty {
                 Section {
@@ -72,6 +73,30 @@ struct SkillsView: View {
     }
 
     // MARK: 念文字
+
+    // MARK: 总停止
+
+    /// 一键收场：停掉跟随/手势/派对/故事/音乐，并把机器人拉回大眼睛。
+    ///
+    /// 走机器人 `/home`：内部点名回 `com.asus.robotlauncher.RobotModeActivity`
+    /// （发 CATEGORY_HOME 会掉到普通安卓桌面、表情消失），
+    /// 同时清掉「应用保护窗」和「表情让位」，所以按了真的会动。
+    private var stopSection: some View {
+        Section {
+            Button(role: .destructive) {
+                Task { reply = await more.stopAll() }
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "stop.circle.fill")
+                    Text("总停止 / 回表情")
+                        .font(.callout.weight(.semibold))
+                    Spacer()
+                }
+            }
+        } footer: {
+            Text("停掉所有正在进行的动作（跟随、手势、派对、故事、音乐），并把机器人拉回大眼睛。不动音量、不改设置。")
+        }
+    }
 
     private var saySection: some View {
         Section {

@@ -175,6 +175,55 @@ final class RobotService: ObservableObject {
         }
     }
 
+    // MARK: 建图（2026-12-10 扩展）
+
+    /// `/mapstat` 的结构化结果：状态、进度、位姿、与上一点的距离、错误码中文。
+    @Published var mapStatInfo = MapStatInfo()
+    @Published var mapBusy = false
+
+    func loadMapStat() async {
+        guard let api else { return }
+        if let d = try? await api.get("/mapstat") {
+            mapStatInfo = MapStatInfo(d)
+        }
+    }
+
+    /// 拉地图并**按官方配色**转一次（白→灰、黑→白、其他→黑）。
+    /// 不转的话 PGM 原始灰度图是反的，看起来又糊又白。
+    func loadColoredMap() async {
+        guard let api else {
+            mapMessage = "还没连上 8765，去设置里改机器人 IP"
+            return
+        }
+        if let body = try? await api.data("/mapimg"), let raw = UIImage(data: body) {
+            mapImage = officialMapColors(raw)
+            mapMessage = ""
+        } else {
+            mapImage = nil
+            mapMessage = "机器人还没有地图快照（/mapimg 返回 404，先建一次图）"
+        }
+    }
+
+    /// 建图控制：/mapstart /mapstop /mapmark /mapsub /mapmove /maprefresh。
+    /// 每次都顺手刷新状态，免得界面停在旧读数上。
+    @discardableResult
+    func mapAction(_ path: String, form: [String: String] = [:]) async -> String {
+        guard let api else { return "还没连上 8765" }
+        mapBusy = true
+        defer { mapBusy = false }
+        do {
+            let r = try await api.post(path, form: form)
+            let msg = r["msg"] as? String ?? ""
+            await loadMapStat()
+            if path == "/mapstop" || path == "/maprefresh" || path == "/rescan" {
+                await loadColoredMap()
+            }
+            return msg.isEmpty ? "好了" : msg
+        } catch {
+            return "没成功：\(error.localizedDescription)"
+        }
+    }
+
     private static func pretty(_ object: [String: Any]) -> String {
         guard let data = try? JSONSerialization.data(
             withJSONObject: object,

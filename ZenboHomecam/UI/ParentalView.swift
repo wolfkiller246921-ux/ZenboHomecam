@@ -33,6 +33,7 @@ struct ParentalView: View {
 
     var body: some View {
         Form {
+            stateSection
             warningSection
             childSection
             lockSection
@@ -50,6 +51,7 @@ struct ParentalView: View {
         }
         .navigationTitle("家长监护")
         .navigationBarTitleDisplayMode(.inline)
+        .task { await refreshState() }
         .alert("现在开始限制？", isPresented: $confirmingStart) {
             Button("开始", role: .destructive) {
                 Task { await send(ParentalControl.start) }
@@ -69,6 +71,77 @@ struct ParentalView: View {
     }
 
     // MARK: 提醒
+
+    // MARK: 当前状态（只读）
+
+    /// 机器人此刻是什么模式、还剩多久。
+    ///
+    /// 数据来源不是"猜"：机器人每次状态变化都会把
+    /// `{mode, mode_start_time, limit_duration, lock_duration}` 上传到云端账本，
+    /// 这里点「刷新」会先让机器人重传一次（只读广播），再把账本读回来。
+    /// **表里没有记录 = 从没设过 = 空闲**，这是正常结果，不是读取失败。
+    private var stateSection: some View {
+        Section {
+            HStack(spacing: 10) {
+                Image(systemName: stateIcon)
+                    .foregroundStyle(stateColor)
+                    .font(.title3)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(more.parentStateText)
+                        .font(.callout.weight(.medium))
+                        .fixedSize(horizontal: false, vertical: true)
+                    if more.parentMode == 2 {
+                        Text("锁定期间唤醒词失效，只能在这一页解除。")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.vertical, 2)
+
+            Button {
+                Task { await refreshState() }
+            } label: {
+                HStack(spacing: 8) {
+                    if more.parentStateLoading {
+                        ProgressView()
+                    }
+                    Label("刷新状态（只读）", systemImage: "arrow.clockwise")
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .disabled(more.parentStateLoading || endpoint == nil)
+        } header: {
+            Text("机器人当前状态")
+        } footer: {
+            Text("刷新只是让机器人把当前状态重传一次，不改任何设置、不说话、不弹窗。")
+        }
+    }
+
+    private var stateIcon: String {
+        switch more.parentMode {
+        case 1: return "timer"
+        case 2: return "lock.fill"
+        default: return "checkmark.circle"
+        }
+    }
+
+    private var stateColor: Color {
+        switch more.parentMode {
+        case 1: return .orange
+        case 2: return .red
+        default: return .green
+        }
+    }
+
+    private func refreshState() async {
+        guard let endpoint else {
+            more.parentStateText = "假云端地址无效，去设置里检查主机和端口。"
+            return
+        }
+        await more.refreshParental(endpoint: endpoint, trust: homecam.settings.trustSelfSigned)
+    }
 
     private var warningSection: some View {
         Section {
@@ -151,13 +224,11 @@ struct ParentalView: View {
             }
             .disabled(more.parentBusy || endpoint == nil)
 
-            Button {
-                Task { await send(ParentalControl.ready) }
-            } label: {
-                Label("只读检查状态", systemImage: "stethoscope")
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .disabled(more.parentBusy || endpoint == nil)
+            // 【2026-12-10 删】这里原来有个「只读检查状态」按钮，发的是
+            // ACTION_READY_PARENT_CONTROL。查机器人侧 GcmEventService:482-486 才确认：
+            // READY 在官方语义里是 mode=1 = **真的进儿童模式**（写表、放 TTS、按包名禁用），
+            // 只是 1 分钟档会自动恢复而已。它不是只读，放这里很危险 —— 已改成上面的
+            // 「刷新状态（只读）」，走官方 exported 广播，只重传状态。
 
             if more.parentBusy {
                 HStack(spacing: 8) {

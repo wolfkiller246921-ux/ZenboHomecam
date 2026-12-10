@@ -95,6 +95,12 @@ final class MoreService: ObservableObject {
     // 家长监护
     @Published var parentMessage = ""
     @Published var parentBusy = false
+    @Published var parentStateLoading = false
+    /// 0 空闲 / 1 儿童 / 2 锁定（与机器人 `parent_control.mode` 同义）
+    @Published var parentMode = 0
+    @Published var parentRemainSec = 0
+    @Published var parentEndAt: Date?
+    @Published var parentStateText = "还没读取"
 
     private var api: RobotWebAPI?
     private var apiHost = ""
@@ -325,6 +331,120 @@ final class MoreService: ObservableObject {
             return "已发送解除"
         default:
             return "已发送"
+        }
+    }
+
+    // MARK: 家长监护 · 读取当前状态（只读）
+
+    /// 让机器人重传一次状态，再从假云端的"设置账本"里读回来。
+    ///
+    /// 链路（全部只读，不动设置）：
+    /// 1. 调机器人 8765 `/parentctl` → 发 `com.asus.robot.communicator.action.UPDATE_PARENT_CONTROL`
+    /// 2. 机器人 `MyReceiver:109-111` 收到 → `ParentControlHelper.uploadSettingsInfo`
+    ///    （**只有表里有记录时才上传**，没记录就什么都不做）
+    /// 3. 等约 1.2 秒，从云端 `settingzenwatch` GET `Category=parentControl`
+    ///
+    /// 回包字段由假云端按官方结构给：顶层 mode / mode_start_time / limit_duration / lock_duration。
+    /// 依据：官方 `ParentalControlActivity.q()`（第 661~680 行）就是这么解析的。
+    func refreshParental(endpoint: CloudEndpoint, trust: Bool) async {
+        parentStateLoading = true
+        defer { parentStateLoading = false }
+        if let api { _ = try? await api.get("/parentctl") }
+        try? await Task.sleep(nanoseconds: 1_200_000_000)
+        do {
+            let data = try await cloudRequest(
+                endpoint: endpoint,
+                trust: trust,
+                path: "/api/user/settingzenwatch",
+                method: "POST",
+                form: [
+                    "CusID": FakeCloudIdentity.robotUID,
+                    "Action": "GET",
+                    "Category": "parentControl",
+                    "JsonData": "",
+                ]
+            )
+            let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
+            applyParentState(
+                mode: Self.intValue(obj["mode"]),
+                startMs: Self.doubleValue(obj["mode_start_time"]),
+                limitMs: Self.doubleValue(obj["limit_duration"]),
+                lockMs: Self.doubleValue(obj["lock_duration"])
+            )
+        } catch {
+            parentStateText = "读取失败：\(error.localizedDescription)"
+        }
+    }
+
+    private func applyParentState(mode: Int, startMs: Double, limitMs: Double, lockMs: Double) {
+        parentMode = mode
+        guard mode != 0 else {
+            parentRemainSec = 0
+            parentEndAt = nil
+            parentStateText = "空闲（机器人上没有监护记录）"
+            return
+        }
+        let durationMs = mode == 1 ? limitMs : lockMs
+        let nowMs = Date().timeIntervalSince1970 * 1000
+        var remain = startMs + durationMs - nowMs
+        // 机器人写的是"服务器时间"，和手机时钟可能有偏差。
+        // 偏到"还没开始"就按满额算，偏到负数就按到点算，不让界面出现负数或几十小时。
+        if remain > durationMs { remain = durationMs }
+        if remain < 0 { remain = 0 }
+        parentRemainSec = Int(remain / 1000)
+        parentEndAt = Date().addingTimeInterval(remain / 1000)
+        if remain <= 0 {
+            parentStateText = "\(mode == 1 ? "儿童模式" : "锁定模式") · 已到点，等机器人下一次刷新"
+            return
+        }
+        let tail = mode == 2
+            ? "（约 \(Self.clockText(parentEndAt!)) 自动解除）"
+            : ""
+        parentStateText = "\(mode == 1 ? "儿童模式" : "锁定模式") · 剩 \(Self.mmss(parentRemainSec))\(tail)"
+    }
+
+    private static func intValue(_ any: Any?) -> Int {
+        if let n = any as? Int { return n }
+        if let n = any as? Double { return Int(n) }
+        if let n = any as? NSNumber { return n.intValue }
+        if let s = any as? String, let n = Int(s) { return n }
+        return 0
+    }
+
+    private static func doubleValue(_ any: Any?) -> Double {
+        if let n = any as? Double { return n }
+        if let n = any as? Int { return Double(n) }
+        if let n = any as? NSNumber { return n.doubleValue }
+        if let s = any as? String, let n = Double(s) { return n }
+        return 0
+    }
+
+    static func mmss(_ seconds: Int) -> String {
+        let s = max(0, seconds)
+        return String(format: "%d:%02d", s / 60, s % 60)
+    }
+
+    static func clockText(_ date: Date) -> String {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "zh_CN")
+        f.dateFormat = "HH:mm"
+        return f.string(from: date)
+    }
+
+    // MARK: 技能页 · 总停止
+
+    /// 一键停掉所有动作并把机器人拉回大眼睛（官方桌面）。
+    /// 走 8765 `/home`：它内部会强制回 `RobotModeActivity`，并清掉应用保护窗与表情让位。
+    @discardableResult
+    func stopAll() async -> String {
+        guard let api else { return "还没连上机器人 8765" }
+        do {
+            let r = try await api.get("/home")
+            let msg = r["msg"] as? String ?? "好，回来了。"
+            lastSkillSay = msg
+            return msg
+        } catch {
+            return "没成功：\(error.localizedDescription)"
         }
     }
 

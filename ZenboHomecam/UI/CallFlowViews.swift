@@ -262,43 +262,235 @@ struct MapSheet: View {
     @EnvironmentObject private var robot: RobotService
     @Environment(\.dismiss) private var dismiss
 
+    @State private var note = ""
+    @State private var confirmingStart = false
+    @State private var confirmingStop = false
+
+    private var stat: MapStatInfo { robot.mapStatInfo }
+
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
-                    if let image = robot.mapImage {
-                        Image(uiImage: image)
-                            .resizable()
-                            .scaledToFit()
-                            .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
-                    }
-                    if !robot.mapMessage.isEmpty {
-                        Text(robot.mapMessage)
+                VStack(alignment: .leading, spacing: 16) {
+                    mapCard
+                    statusCard
+                    if stat.errCode != 0 { errorCard }
+                    if stat.running { runningCard } else { idleCard }
+                    if !note.isEmpty {
+                        Text(note)
                             .font(.footnote)
-                            .foregroundStyle(.orange)
-                    }
-                    if !robot.mapRaw.isEmpty {
-                        Text(robot.mapRaw)
-                            .font(.caption2.monospaced())
                             .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
-                    Button("重新读取") {
-                        Task { await robot.loadMap() }
-                    }
-                    .buttonStyle(.borderedProminent)
                 }
                 .padding()
             }
             .navigationTitle("地图")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button {
+                        Task { await refreshAll() }
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                    }
+                }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("关闭") { dismiss() }
                 }
             }
         }
-        .task {
-            await robot.loadMap()
+        .task { await refreshAll() }
+        .alert("开始建图？", isPresented: $confirmingStart) {
+            Button("开始", role: .destructive) { run("/mapstart") }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("建图期间机器人要走动。请先拔掉充电线、把地面清空、人在旁边看着。")
+        }
+        .alert("停止并保存？", isPresented: $confirmingStop) {
+            Button("停止", role: .destructive) { run("/mapstop") }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("停止后这一版地图就定稿了，保存到机器人 /sdcard/.slammap。")
+        }
+    }
+
+    // MARK: 地图
+
+    private var mapCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let image = robot.mapImage {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFit()
+                    .background(Color.black, in: RoundedRectangle(cornerRadius: 12))
+            } else {
+                RoundedRectangle(cornerRadius: 12)
+                    .fill(Color(.secondarySystemBackground))
+                    .frame(height: 180)
+                    .overlay {
+                        Text(robot.mapMessage.isEmpty ? "还没有地图" : robot.mapMessage)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                            .padding()
+                    }
+            }
+            Text("配色按官方算法转换：灰=可走、白=墙、黑=未知。")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    // MARK: 状态
+
+    private var statusCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(stat.summary)
+                .font(.callout.weight(.medium))
+                .fixedSize(horizontal: false, vertical: true)
+
+            if let warn = stat.distanceText {
+                HStack(spacing: 6) {
+                    Image(systemName: stat.kfDistWarn ? "exclamationmark.triangle.fill" : "ruler")
+                        .foregroundStyle(stat.kfDistWarn ? .red : .secondary)
+                    Text(warn)
+                        .font(.footnote)
+                        .foregroundStyle(stat.kfDistWarn ? .red : .secondary)
+                }
+                if stat.kfDistWarn {
+                    Text("官方要求：精准模式 1.5 米内就要打一个点，走太远图会糊。")
+                        .font(.caption2)
+                        .foregroundStyle(.red)
+                }
+            } else {
+                Text("这一轮还没打过点（打过点才会显示距离）")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            HStack(spacing: 10) {
+                Image(systemName: "location.north.fill")
+                    .rotationEffect(.radians(-stat.poseTheta))
+                    .foregroundStyle(.blue)
+                Text(String(format: "位姿 x %.2f · y %.2f · 朝向 %.0f° · 比例 %.1f",
+                            stat.poseX, stat.poseY, stat.poseTheta * 180 / .pi, stat.poseScale))
+                    .font(.caption.monospaced())
+                    .foregroundStyle(.secondary)
+            }
+            Text("位姿是世界坐标（米）。地图上没画箭头 —— 我们没有地图原点，硬画会指错地方。")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private var errorCard: some View {
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: "xmark.octagon.fill").foregroundStyle(.red)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("建图出错 \(stat.errCode)").font(.callout.weight(.semibold))
+                Text(stat.errText).font(.footnote).foregroundStyle(.secondary)
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
+    }
+
+    // MARK: 控制
+
+    private var idleCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Button {
+                confirmingStart = true
+            } label: {
+                Label("开始建图", systemImage: "map")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(robot.mapBusy)
+
+            Text("房间列表 \(stat.planningCount) 个 · 建完要回来做标记与校正")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private var runningCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 10) {
+                Button {
+                    run("/mapmark")
+                } label: {
+                    Label("打点", systemImage: "mappin.and.ellipse")
+                        .frame(maxWidth: .infinity)
+                }
+                Button {
+                    run("/mapsub")
+                } label: {
+                    Label("新分区", systemImage: "square.split.2x1")
+                        .frame(maxWidth: .infinity)
+                }
+            }
+            .buttonStyle(.bordered)
+            .disabled(robot.mapBusy)
+
+            Button(role: .destructive) {
+                confirmingStop = true
+            } label: {
+                Label("完成并保存", systemImage: "checkmark.circle")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.bordered)
+            .disabled(robot.mapBusy)
+
+            if stat.driveArmed {
+                movementCard
+            } else {
+                Text("要在这里遥控它走，先在遥控页打开「允许移动」总闸。")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+            }
+        }
+    }
+
+    /// 走动：点一下走 0.5 秒（机器人侧 Drive 有 1.2 秒看门狗 + 单次最长 3 秒）。
+    private var movementCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("走动（点一下走一小步，随时可停）")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            HStack(spacing: 10) {
+                ForEach([("f", "前"), ("b", "后"), ("l", "左"), ("r", "右")], id: \.0) { item in
+                    Button(item.1) {
+                        run("/mapmove", form: ["d": item.0], stopAfter: true)
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(robot.mapBusy)
+                }
+                Button("停") {
+                    run("/mapmove", form: ["d": "s"])
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(robot.mapBusy)
+            }
+        }
+    }
+
+    // MARK: 动作
+
+    private func refreshAll() async {
+        await robot.loadMapStat()
+        await robot.loadColoredMap()
+    }
+
+    private func run(_ path: String, form: [String: String] = [:], stopAfter: Bool = false) {
+        Task {
+            note = await robot.mapAction(path, form: form)
+            if stopAfter {
+                try? await Task.sleep(nanoseconds: 500_000_000)
+                _ = await robot.mapAction("/mapmove", form: ["d": "s"])
+            }
         }
     }
 }

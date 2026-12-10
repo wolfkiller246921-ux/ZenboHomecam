@@ -33,7 +33,17 @@ struct CloudEndpoint {
         components.scheme = "https"
         components.host = host
         components.port = port
-        components.path = path.hasPrefix("/") ? path : "/" + path
+        // 【2026-12-10 修】`URLComponents.path` 会把查询串里的 "?" 转义成 "%3F"。
+        // 相册的 /api/FS/downloadbyfileid?fileuuid=xxx 因此变成
+        // .../downloadbyfileid%3Ffileuuid=xxx → 服务端 404（实测：正常 200/223KB，转义后 404）。
+        // 列表接口没有 "?" 所以一直正常，只有看图挂 —— 就是这里。
+        let parts = path.split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false)
+        var p = String(parts.first ?? "")
+        if !p.hasPrefix("/") { p = "/" + p }
+        components.path = p
+        if parts.count > 1, !parts[1].isEmpty {
+            components.query = String(parts[1])
+        }
         guard let url = components.url else {
             throw CloudError("无法拼出地址 \(displayBase)\(path)")
         }
