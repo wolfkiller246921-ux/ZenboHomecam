@@ -1,0 +1,151 @@
+import SwiftUI
+
+/// 技能页：把机器人 `/skills` 返回的清单按组渲染成按钮，点一下真的执行。
+///
+/// 分组由机器人侧给（互动 / 内容 / 工具 / 娱乐 / 系统），App 不自己分类，
+/// 免得两边各有一套说法。念文字因为需要输入框，单独做成上面一块。
+struct SkillsView: View {
+    @EnvironmentObject private var more: MoreService
+
+    @State private var pending: SkillItem?
+    @State private var reply = ""
+
+    var body: some View {
+        List {
+            saySection
+            if !reply.isEmpty {
+                Section {
+                    Text(reply)
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                } header: {
+                    Text("上一句")
+                }
+            }
+            ForEach(visibleGroups) { group in
+                Section(group.name) {
+                    ForEach(group.items) { item in
+                        Button {
+                            tap(item)
+                        } label: {
+                            row(item)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+            if !more.skillMessage.isEmpty {
+                Section {
+                    Text(more.skillMessage)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+        .navigationTitle("技能")
+        .navigationBarTitleDisplayMode(.inline)
+        .refreshable { await more.loadSkills() }
+        .task {
+            if more.skillGroups.isEmpty { await more.loadSkills() }
+        }
+        .confirmationDialog(
+            pending.map { "让机器人「\($0.name)」？" } ?? "",
+            isPresented: Binding(
+                get: { pending != nil },
+                set: { if !$0 { pending = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            if let item = pending {
+                Button(item.name) {
+                    let key = item.key
+                    pending = nil
+                    Task { reply = await more.runSkill(key) }
+                }
+                Button("取消", role: .cancel) { pending = nil }
+            }
+        } message: {
+            Text("这一项会让机器人真的走动（或改变它的状态），确认周围没有障碍、有人在旁边。")
+        }
+    }
+
+    // MARK: 念文字
+
+    private var saySection: some View {
+        Section {
+            TextField("要念的文字", text: $more.sayText, axis: .vertical)
+                .lineLimit(2...5)
+            HStack(spacing: 12) {
+                Button {
+                    Task { reply = await more.sayTextOnRobot() }
+                } label: {
+                    Label("念出来", systemImage: "speaker.wave.2.fill")
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(more.sayText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+                Button {
+                    Task { reply = await more.stopSaying() }
+                } label: {
+                    Label("停止", systemImage: "stop.fill")
+                }
+                .buttonStyle(.bordered)
+                .tint(.red)
+            }
+            if !more.sayMessage.isEmpty {
+                Text(more.sayMessage)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        } header: {
+            Text("念文字")
+        } footer: {
+            Text("走官方 TTS，和它平时说话是同一个嗓子。长文字也能念，不用分段。")
+        }
+    }
+
+    // MARK: 行
+
+    private func row(_ item: SkillItem) -> some View {
+        HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(item.name)
+                    .foregroundStyle(.primary)
+                if !item.hint.isEmpty {
+                    Text(item.hint)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            Spacer(minLength: 8)
+            if more.runningKey == item.key {
+                ProgressView()
+            } else if item.movesRobot {
+                // 会走动的技能给个脚印，点之前心里有数
+                Image(systemName: "figure.walk")
+                    .font(.footnote)
+                    .foregroundStyle(.orange)
+            }
+        }
+        .contentShape(Rectangle())
+    }
+
+    private func tap(_ item: SkillItem) {
+        if item.movesRobot {
+            pending = item
+        } else {
+            Task { reply = await more.runSkill(item.key) }
+        }
+    }
+
+    /// 念文字那两条已经由上面的输入框承担，这里不再重复列一遍。
+    private var visibleGroups: [SkillGroup] {
+        more.skillGroups.compactMap { group in
+            let items = group.items.filter { $0.kind != "say" }
+            return items.isEmpty ? nil : SkillGroup(name: group.name, items: items)
+        }
+    }
+}

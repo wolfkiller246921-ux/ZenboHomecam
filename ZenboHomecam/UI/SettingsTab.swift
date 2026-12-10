@@ -88,8 +88,6 @@ struct SettingsTab: View {
                 .foregroundStyle(robot.connected ? .green : .secondary)
         } header: {
             Text("音乐 · 视频 · 设置 的服务")
-        } footer: {
-            Text("这三页都走机器人自带的 8765 服务。看家走另一套 RTC，互不影响；这里不会调用任何相机接口。")
         }
     }
 
@@ -131,7 +129,7 @@ struct SettingsTab: View {
         } header: {
             Text("看家 · 假云端")
         } footer: {
-            Text("看家的信令走这里，和上面的 8765 是两套。改完需要回看家页重新连接。呼叫类型由首页的两个按钮决定。")
+            Text("改完要回看家页重新连接。")
         }
     }
 

@@ -115,7 +115,7 @@ final class HomecamModel: ObservableObject {
         } else {
             log("EIO3 编解码自检失败", .error)
         }
-        log("看家会发 offer，并在数据通道上按住转头、行走。不要同时开 8765。", .info)
+        log("看家会发 offer，并在数据通道上按住转头、行走。", .info)
     }
 
     var canCall: Bool {

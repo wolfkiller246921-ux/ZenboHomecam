@@ -1,0 +1,76 @@
+import SwiftUI
+
+/// 第五个页签：放不参与通话、也不属于播放器的三件事 —— 相册、技能、家长监护。
+///
+/// 刻意做成"入口页 + 二级页"而不是继续往设置里塞：
+/// 设置页已经三十多个控件，再加三个入口只会更难找。
+struct MoreTab: View {
+    @EnvironmentObject private var robot: RobotService
+    @EnvironmentObject private var homecam: HomecamModel
+    @EnvironmentObject private var more: MoreService
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    NavigationLink {
+                        AlbumView()
+                    } label: {
+                        entry(
+                            "photo.on.rectangle.angled",
+                            .pink,
+                            "相册",
+                            "机器人拍的照片和录像，可以存到手机"
+                        )
+                    }
+                    NavigationLink {
+                        SkillsView()
+                    } label: {
+                        entry(
+                            "sparkles",
+                            .purple,
+                            "技能",
+                            "讲故事、跟着我、闹钟、音量亮度…"
+                        )
+                    }
+                    NavigationLink {
+                        ParentalView()
+                    } label: {
+                        entry(
+                            "figure.and.child.holdinghands",
+                            .orange,
+                            "家长监护",
+                            "限制使用时长，到点自动锁定"
+                        )
+                    }
+                } footer: {
+                    Text("相册和家长监护走假云端，技能走机器人的 8765 服务。这三项都不影响看家。")
+                }
+            }
+            .navigationTitle("更多")
+            .navigationBarTitleDisplayMode(.inline)
+            .task {
+                await more.attach(host: robot.host, port: robot.port, password: robot.password)
+            }
+        }
+    }
+
+    private func entry(_ icon: String, _ tint: Color, _ title: String, _ subtitle: String) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: icon)
+                .font(.title3)
+                .foregroundStyle(.white)
+                .frame(width: 32, height: 32)
+                .background(tint, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.body.weight(.medium))
+                Text(subtitle)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+        }
+        .padding(.vertical, 2)
+    }
+}

@@ -49,10 +49,6 @@ struct HomeView: View {
             statusCard
             robotCard
             callButtons
-            Text("不要同时打开 8765 看家，相机会被占住。")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, alignment: .leading)
             LogPane(lines: model.logs)
                 .frame(height: 110)
         }
