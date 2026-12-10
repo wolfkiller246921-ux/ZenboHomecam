@@ -1,11 +1,12 @@
-Put H264 first in our offer, log what was negotiated
+Reorder H264 on the robot's offer, fix the zeroed stats panel
 
-The official app answers the robot's offer and reorders it so H264 comes first,
-which means the robot encodes with its hardware H264 encoder instead of
-software VP8. We are the offerer, so we do the same thing to our own video
-m-line: every H264 payload type moves ahead of the rest.
+The robot sends its own offer a few milliseconds after receive_call, so the
+phone usually answers instead of offering. Reordering our own offer therefore
+did nothing; the reorder now happens on the robot's offer before we set it,
+which is exactly what the official app does.
 
-- preferH264 is on by default and can be switched off in Settings.
-- A 720p cap (max-fs=3600 plus b=AS:900) is available but off by default.
-- The call log now prints the codec and fmtp the two sides agreed on, so the
-  next session says plainly whether it landed on H264 or VP8.
+Stats: the panel showed 0kbps / 0fps / 0x0 because the inbound-rtp lookup did
+not match this WebRTC build's field names. The match now accepts kind,
+mediaType or media_type, ignores entries with no media type, and only publishes
+once a video entry is found. The first report also logs the statistic types it
+saw, so a mismatch is visible instead of silent.

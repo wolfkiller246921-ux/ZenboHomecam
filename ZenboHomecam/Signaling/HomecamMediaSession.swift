@@ -248,9 +248,13 @@ final class HomecamMediaSession: NSObject {
         guard let pc = peerConnection else { return }
         answeringRemoteOffer = true
         role = "接听方"
-        lastOfferSDP = sdp
-        indexMids(sdp)
-        let remote = RTCSessionDescription(type: .offer, sdp: sdp)
+        let effective = preferH264 ? PlanBOfferAligner.preferVideoH264InSDP(sdp) : sdp
+        if effective != sdp {
+            onLog?("已把机器人 offer 里的 H264 提前")
+        }
+        lastOfferSDP = effective
+        indexMids(effective)
+        let remote = RTCSessionDescription(type: .offer, sdp: effective)
         pc.setRemoteDescription(remote) { [weak self] error in
             self?.onMain {
                 guard let self else { return }
@@ -605,6 +609,7 @@ final class HomecamMediaSession: NSObject {
     private var statsTimer: Timer?
     private var lastBytes: Int64 = 0
     private var lastStatsAt: TimeInterval = 0
+    private var statsLogged = false
 
     private func startStats(_ pc: RTCPeerConnection) {
         stopStats()
@@ -626,22 +631,44 @@ final class HomecamMediaSession: NSObject {
     private func handle(_ report: RTCStatisticsReport) {
         var stats = VideoStats()
         var bytes: Int64 = 0
-        for item in report.statistics.values {
-            let values = item.values
-            guard (values["type"] as? String) == "inbound-rtp",
-                  (values["kind"] as? String) == "video" else { continue }
-            bytes = (values["bytesReceived"] as? NSNumber)?.int64Value ?? 0
-            stats.fps = (values["framesPerSecond"] as? NSNumber)?.intValue ?? 0
-            stats.lost = (values["packetsLost"] as? NSNumber)?.intValue ?? 0
-            stats.width = (values["frameWidth"] as? NSNumber)?.intValue ?? 0
-            stats.height = (values["frameHeight"] as? NSNumber)?.intValue ?? 0
-            let jitter = (values["jitter"] as? NSNumber)?.doubleValue ?? 0
-            stats.jitterMs = Int(jitter * 1000)
+        var matched = false
+        if !statsLogged {
+            statsLogged = true
+            var sample: [String] = []
+            for item in report.statistics.values.prefix(14) {
+                let kind = item.values["type"] as? String ?? "?"
+                let media = (item.values["kind"] as? String)
+                    ?? (item.values["mediaType"] as? String)
+                    ?? (item.values["media_type"] as? String)
+                    ?? "-"
+                sample.append("\(kind)/\(media)")
+            }
+            onLog?("统计条目：\(sample.joined(separator: " "))")
         }
         for item in report.statistics.values {
             let values = item.values
-            guard (values["type"] as? String) == "candidate-pair",
-                  (values["state"] as? String) == "succeeded" else { continue }
+            let kind = values["type"] as? String ?? ""
+            guard kind == "inbound-rtp" else { continue }
+            let media = (values["kind"] as? String)
+                ?? (values["mediaType"] as? String)
+                ?? (values["media_type"] as? String)
+                ?? ""
+            guard media.lowercased() == "video" || media.isEmpty else { continue }
+            matched = true
+            bytes = (values["bytesReceived"] as? NSNumber)?.int64Value ?? bytes
+            stats.fps = (values["framesPerSecond"] as? NSNumber)?.intValue ?? stats.fps
+            stats.lost = (values["packetsLost"] as? NSNumber)?.intValue ?? stats.lost
+            stats.width = (values["frameWidth"] as? NSNumber)?.intValue ?? stats.width
+            stats.height = (values["frameHeight"] as? NSNumber)?.intValue ?? stats.height
+            let jitter = (values["jitter"] as? NSNumber)?.doubleValue ?? 0
+            if jitter > 0 { stats.jitterMs = Int(jitter * 1000) }
+        }
+        for item in report.statistics.values {
+            let values = item.values
+            guard (values["type"] as? String) == "candidate-pair" else { continue }
+            let isSucceeded = (values["state"] as? String) == "succeeded"
+                || (values["selected"] as? NSNumber)?.boolValue == true
+            guard isSucceeded else { continue }
             let rtt = (values["currentRoundTripTime"] as? NSNumber)?.doubleValue ?? 0
             if rtt > 0 { stats.rttMs = Int(rtt * 1000) }
         }
@@ -652,6 +679,9 @@ final class HomecamMediaSession: NSObject {
         }
         lastBytes = bytes
         lastStatsAt = now
+        // Only publish once we actually found the video section; otherwise the
+        // panel sits at zeros and looks like a broken stream.
+        guard matched else { return }
         stats.ready = true
         onMain { [weak self] in self?.onStats?(stats) }
     }
@@ -973,6 +1003,33 @@ enum PlanBOfferAligner {
         let rebuilt = (newSession + aligned.flatMap { $0 }).joined(separator: "\r\n") + "\r\n"
         let original = normalized.split(separator: "\n", omittingEmptySubsequences: false).map(String.init).filter { !$0.isEmpty }.joined(separator: "\r\n") + "\r\n"
         return Result(sdp: rebuilt, changed: rebuilt != original)
+    }
+
+    /// Same reordering as `preferVideoH264`, but on a whole SDP string. Used on
+    /// the robot's offer before we answer it, which is what the official app
+    /// does and is the path we actually end up on.
+    static func preferVideoH264InSDP(_ sdp: String) -> String {
+        let normalized = sdp.replacingOccurrences(of: "\r\n", with: "\n")
+        var lines = normalized.components(separatedBy: "\n")
+        guard let videoIndex = lines.firstIndex(where: { $0.hasPrefix("m=video") }) else { return sdp }
+        var h264Payloads: Set<String> = []
+        for line in lines where line.hasPrefix("a=rtpmap:") {
+            let rest = line.dropFirst("a=rtpmap:".count)
+            let parts = rest.split(separator: " ", maxSplits: 1)
+            guard parts.count == 2 else { continue }
+            if parts[1].lowercased().hasPrefix("h264") {
+                h264Payloads.insert(String(parts[0]))
+            }
+        }
+        guard !h264Payloads.isEmpty else { return sdp }
+        let tokens = lines[videoIndex].split(separator: " ").map(String.init)
+        guard tokens.count > 3 else { return sdp }
+        let head = Array(tokens.prefix(3))
+        let payloads = Array(tokens.dropFirst(3))
+        let ordered = payloads.filter { h264Payloads.contains($0) } + payloads.filter { !h264Payloads.contains($0) }
+        guard ordered != payloads else { return sdp }
+        lines[videoIndex] = (head + ordered).joined(separator: " ")
+        return lines.joined(separator: "\r\n")
     }
 
     /// Put every H264 payload first in the video m-line, which is the order the
