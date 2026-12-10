@@ -685,6 +685,12 @@ final class HomecamMediaSession: NSObject {
     /// Speaker only: stop playing the robot and tell it so it can drop the call
     /// audio on its side. The microphone is a separate button now, the way the
     /// official app splits `hc_btn_..._mic` from `hc_btn_..._switch_speaker`.
+    ///
+    /// Default is **on**. The official app starts every call with the remote
+    /// audio track enabled; defaulting to off meant `attach(audio:)` built the
+    /// track disabled and the initial `audio_media_status` told the robot to
+    /// mute itself, so a fresh call was always silent until the user found the
+    /// speaker button.
     func setSpeaker(_ on: Bool) {
         onMain { [weak self] in
             guard let self else { return }
@@ -713,7 +719,7 @@ final class HomecamMediaSession: NSObject {
         track?.isEnabled = speakerOn
     }
 
-    var speakerOn = false
+    var speakerOn = true
     var micOn = false
     /// Send the phone camera to the robot.
     var sendLocalVideo = false

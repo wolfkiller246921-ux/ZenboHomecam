@@ -251,7 +251,9 @@ final class HomecamModel: ObservableObject {
         connectedAt = nil
         iceConnected = false
         micOn = false
-        speakerOn = false
+        // Speaker starts on, matching the official app: a new call should be
+        // audible immediately rather than after hunting for the speaker button.
+        speakerOn = true
         localCameraOn = true
         recording = false
         recordStartedAt = nil
@@ -442,6 +444,20 @@ final class HomecamModel: ObservableObject {
         log("取消回充", .outbound)
     }
 
+    /// Show a short-lived hint above the pad. Anything that used to only reach
+    /// the log now also lands somewhere the user can actually see it.
+    private var noticeDismissTask: Task<Void, Never>?
+
+    private func flashNotice(_ text: String) {
+        robotNotice = text
+        noticeDismissTask?.cancel()
+        noticeDismissTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 4_000_000_000)
+            guard !Task.isCancelled, let self else { return }
+            self.robotNotice = nil
+        }
+    }
+
     func toggleRecord() {
         if recording {
             stopRecord(save: true)
@@ -450,6 +466,9 @@ final class HomecamModel: ObservableObject {
             recording = true
             recordStartedAt = Date()
             log("开始录像（录在机器人本地）", .outbound)
+            // The clip is written on the robot and only uploaded when recording
+            // stops, so "where did it go" has to be answered at both ends.
+            flashNotice("录制中 · 存在机器人本地，点停止才上传")
         }
     }
 
@@ -460,6 +479,11 @@ final class HomecamModel: ObservableObject {
         recording = false
         recordStartedAt = nil
         log(save ? "停止录像并保存" : "停止录像且不保存", .outbound)
+        if save {
+            flashNotice("录像已保存 · 机器人上传完成后出现在「相册」")
+        } else {
+            flashNotice("录像已丢弃")
+        }
     }
 
     func switchHomeCamera() {
@@ -739,9 +763,10 @@ final class HomecamModel: ObservableObject {
                 }
             }
         }
-        // A video call always sends the phone camera; a home-camera call only
-        // sends it when the settings switch is on.
-        session.sendLocalVideo = settings.callStyle == .videoCall || settings.sendLocalVideo
+        // Only a video call sends the phone camera. The official home-camera
+        // flow never does (`avatar/b.java:41` pairs `enable_video=false` with
+        // `enable_home_camera=true`); home-camera is one-way by design.
+        session.sendLocalVideo = settings.callStyle == .videoCall
         session.onLocalVideoTrack = { [weak self] track in
             Task { @MainActor in
                 self?.localVideoTrack = track

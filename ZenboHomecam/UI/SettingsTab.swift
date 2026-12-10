@@ -16,7 +16,6 @@ struct SettingsTab: View {
                 statusSection
                 homecamSection
                 musicSection
-                bidirectionalSection
                 securitySection
                 aboutSection
             }
@@ -30,17 +29,6 @@ struct SettingsTab: View {
                 let text = String(value)
                 if portText != text { portText = text }
             }
-        }
-    }
-
-    private var bidirectionalSection: some View {
-        Section {
-            Toggle("看家时也发送手机画面", isOn: $homecam.settings.sendLocalVideo)
-            Text("视频电话一定会发送手机画面；这个开关只管「看家」模式。发送时会额外占用手机电量和上行带宽。")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-        } header: {
-            Text("双向视频")
         }
     }
 

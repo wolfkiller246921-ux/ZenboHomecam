@@ -50,13 +50,23 @@ enum CallSignaling {
             "nickname": FakeCloudIdentity.nickname,
             "uuid": FakeCloudIdentity.userUUID,
         ]
+        // `enable_video` is what the robot actually branches on. Without it the
+        // field is simply absent, and `IncomingCallService.java:208` keeps
+        // `mIsVideoCall` at its default `false`, so it draws the audio-only
+        // popup and never turns its camera on. Values below mirror the official
+        // app exactly:
+        //   homecam   -> avatar/b.java:41-42   enable_video=false, enable_home_camera=true
+        //   videocall -> videophone/CallActivity.java:329,350-351
+        //                enable_video=<intent default true>, home_camera=false
         switch style {
         case .homeCamera:
             object["video_call"] = false
             object["home_camera"] = true
+            object["enable_video"] = false
         case .videoCall:
             object["video_call"] = true
             object["home_camera"] = false
+            object["enable_video"] = true
         }
         guard JSONSerialization.isValidJSONObject(object),
               let data = try? JSONSerialization.data(withJSONObject: object),

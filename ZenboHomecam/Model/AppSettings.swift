@@ -40,9 +40,6 @@ struct AppSettings: Codable, Equatable {
     /// The robot turns its own TCP candidates off; STUN is useless on a LAN and
     /// adds noise. Off by default.
     var useStun: Bool = false
-    /// Send the phone camera to the robot so it can show us on its screen.
-    /// Off by default: it opens the camera and adds upload traffic.
-    var sendLocalVideo: Bool = false
 
     private static let storageKey = "zenbohomecam.settings"
 
@@ -50,7 +47,7 @@ struct AppSettings: Codable, Equatable {
 
     enum CodingKeys: String, CodingKey {
         case host, port, domainOverride, trustSelfSigned, robotUID, callStyle
-        case strategy, hangupBeforeCall, useStun, sendLocalVideo
+        case strategy, hangupBeforeCall, useStun
     }
 
     init(from decoder: Decoder) throws {
@@ -67,7 +64,6 @@ struct AppSettings: Codable, Equatable {
         strategy = (saved == 4) ? 1 : 0
         hangupBeforeCall = try container.decodeIfPresent(Bool.self, forKey: .hangupBeforeCall) ?? false
         useStun = try container.decodeIfPresent(Bool.self, forKey: .useStun) ?? false
-        sendLocalVideo = try container.decodeIfPresent(Bool.self, forKey: .sendLocalVideo) ?? false
     }
 
     static func load() -> AppSettings {
