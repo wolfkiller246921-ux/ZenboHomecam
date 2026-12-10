@@ -1,4 +1,1 @@
-Read the capture size from the format description
-
-AVCaptureDevice.Format has no dimensions member in Swift, so the frame size
-comes from CMVideoFormatDescriptionGetDimensions.
+Use the supported frame rate ranges for the capture fps

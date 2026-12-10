@@ -586,7 +586,8 @@ final class HomecamMediaSession: NSObject {
             onLog?("双向视频：摄像头没有可用格式")
             return
         }
-        let fps = min(30, max(15, Int(format.maxFrameRate)))
+        let maxRate = format.videoSupportedFrameRateRanges.map(\.maxFrameRate).max() ?? 30
+        let fps = min(30, max(15, Int(maxRate)))
         capturer.startCapture(with: device, format: format, fps: fps) { [weak self] error in
             if let error {
                 self?.onMain { self?.onLog?("双向视频启动失败：\(error.localizedDescription)") }
