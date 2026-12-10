@@ -400,7 +400,13 @@ final class RobotService: ObservableObject {
     // MARK: - Call boost (voice off + DDR high, with heartbeats)
 
     func beginCallBoost() async {
-        guard let api, connected, !callBoost else { return }
+        guard !callBoost else { return }
+        guard let api, connected else {
+            // No 8765 means no wake-word suppression, which costs the robot a
+            // whole core during a call. Say it plainly instead of failing mute.
+            message = "未连上 8765，通话提速没有生效（去设置改机器人 IP）"
+            return
+        }
         callBoost = true
         let result = try? await api.get("/voicegate", query: ["on": "0", "ddr": "1"])
         if let ok = result?["ok"] as? Bool, ok {

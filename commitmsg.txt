@@ -1,6 +1,11 @@
-Read the stats type from RTCStatistics.type, not from values
+Drop the SDP caps so the robot picks its own quality
 
-The panel still showed zeros because this WebRTC build exposes the statistic
-type as the RTCStatistics.type property; values has no "type" key, which is why
-the debug line printed "?/video". Both the inbound-rtp and candidate-pair
-lookups now use the property.
+Three experiments showed the 720p cap only shrank the picture: with max-fs set
+the robot encoded 640x360 at 24fps, and it stayed 17fps even after the encoder
+had a free core. The H264 preference never took effect either, because the
+robot puts VP8 first in its own answer, so both switches are gone.
+
+The robot's address is now editable with an apply button. It was a read-only
+label, and a DHCP change from .138 to .137 silently broke the 8765 link, which
+also meant the call boost never ran and cost the robot a core per call. That
+path now says so instead of failing quietly.

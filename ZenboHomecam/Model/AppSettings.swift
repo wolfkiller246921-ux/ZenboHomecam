@@ -38,14 +38,6 @@ struct AppSettings: Codable, Equatable {
     /// The robot turns its own TCP candidates off; STUN is useless on a LAN and
     /// adds noise. Off by default.
     var useStun: Bool = false
-    /// Ask the robot to encode no bigger than 720p by capping max-fs in our
-    /// offer. Its VP8 encoder is software, so a smaller frame is cheaper.
-    /// Off by default because it changes the negotiated SDP.
-    var limitVideoQuality: Bool = false
-    /// Put H264 first in our video offer, the way the official app reorders the
-    /// robot's offer. The robot only has a hardware H264 encoder, so this is the
-    /// difference between offloaded and software encoding.
-    var preferH264: Bool = true
 
     private static let storageKey = "zenbohomecam.settings"
 
@@ -53,7 +45,7 @@ struct AppSettings: Codable, Equatable {
 
     enum CodingKeys: String, CodingKey {
         case host, port, domainOverride, trustSelfSigned, robotUID, callStyle
-        case strategy, hangupBeforeCall, useStun, limitVideoQuality, preferH264
+        case strategy, hangupBeforeCall, useStun
     }
 
     init(from decoder: Decoder) throws {
@@ -67,8 +59,6 @@ struct AppSettings: Codable, Equatable {
         strategy = try container.decodeIfPresent(Int.self, forKey: .strategy) ?? 1
         hangupBeforeCall = try container.decodeIfPresent(Bool.self, forKey: .hangupBeforeCall) ?? false
         useStun = try container.decodeIfPresent(Bool.self, forKey: .useStun) ?? false
-        limitVideoQuality = try container.decodeIfPresent(Bool.self, forKey: .limitVideoQuality) ?? false
-        preferH264 = try container.decodeIfPresent(Bool.self, forKey: .preferH264) ?? true
     }
 
     static func load() -> AppSettings {

@@ -227,12 +227,7 @@ final class HomecamMediaSession: NSObject {
                     self.onLog?("创建 offer 没有 SDP")
                     return
                 }
-                let aligned = PlanBOfferAligner.align(
-                    sdp.sdp,
-                    legacyData: self.strategy.legacyData,
-                    capVideo: self.capVideo,
-                    preferH264: self.preferH264
-                )
+                let aligned = PlanBOfferAligner.align(sdp.sdp, legacyData: self.strategy.legacyData)
                 if aligned.changed {
                     self.onLog?("Plan B offer 已改写成 BUNDLE audio video data")
                 } else {
@@ -248,13 +243,9 @@ final class HomecamMediaSession: NSObject {
         guard let pc = peerConnection else { return }
         answeringRemoteOffer = true
         role = "接听方"
-        let effective = preferH264 ? PlanBOfferAligner.preferVideoH264InSDP(sdp) : sdp
-        if effective != sdp {
-            onLog?("已把机器人 offer 里的 H264 提前")
-        }
-        lastOfferSDP = effective
-        indexMids(effective)
-        let remote = RTCSessionDescription(type: .offer, sdp: effective)
+        lastOfferSDP = sdp
+        indexMids(sdp)
+        let remote = RTCSessionDescription(type: .offer, sdp: sdp)
         pc.setRemoteDescription(remote) { [weak self] error in
             self?.onMain {
                 guard let self else { return }
@@ -601,10 +592,6 @@ final class HomecamMediaSession: NSObject {
     }
 
     var speakerOn = false
-    /// Off by default: capping the SDP changes negotiation, so it is opt-in.
-    var capVideo = false
-    /// Matches the official app's H264-first behaviour.
-    var preferH264 = true
 
     private var statsTimer: Timer?
     private var lastBytes: Int64 = 0
@@ -949,7 +936,7 @@ enum PlanBOfferAligner {
         var changed: Bool
     }
 
-    static func align(_ sdp: String, legacyData: Bool = true, capVideo: Bool = false, preferH264: Bool = false) -> Result {
+    static func align(_ sdp: String, legacyData: Bool = true) -> Result {
         let normalized = sdp.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
         var lines = normalized.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
         if lines.last?.isEmpty == true { lines.removeLast() }
@@ -975,8 +962,6 @@ enum PlanBOfferAligner {
         let sorted = sections.sorted { rank[kind($0), default: 3] < rank[kind($1), default: 3] }
         let aligned = sorted
             .map { legacyData ? legacyDataSection(withOfficialMid($0)) : withOfficialMid($0) }
-            .map { preferH264 ? preferVideoH264($0) : $0 }
-            .map { capVideo ? capVideoSection($0) : $0 }
         let names = aligned.map(kind).filter { $0 != "other" }
         var newSession: [String] = []
         var sawBundle = false
@@ -1001,111 +986,6 @@ enum PlanBOfferAligner {
         let rebuilt = (newSession + aligned.flatMap { $0 }).joined(separator: "\r\n") + "\r\n"
         let original = normalized.split(separator: "\n", omittingEmptySubsequences: false).map(String.init).filter { !$0.isEmpty }.joined(separator: "\r\n") + "\r\n"
         return Result(sdp: rebuilt, changed: rebuilt != original)
-    }
-
-    /// Same reordering as `preferVideoH264`, but on a whole SDP string. Used on
-    /// the robot's offer before we answer it, which is what the official app
-    /// does and is the path we actually end up on.
-    static func preferVideoH264InSDP(_ sdp: String) -> String {
-        let normalized = sdp.replacingOccurrences(of: "\r\n", with: "\n")
-        var lines = normalized.components(separatedBy: "\n")
-        guard let videoIndex = lines.firstIndex(where: { $0.hasPrefix("m=video") }) else { return sdp }
-        var h264Payloads: Set<String> = []
-        for line in lines where line.hasPrefix("a=rtpmap:") {
-            let rest = line.dropFirst("a=rtpmap:".count)
-            let parts = rest.split(separator: " ", maxSplits: 1)
-            guard parts.count == 2 else { continue }
-            if parts[1].lowercased().hasPrefix("h264") {
-                h264Payloads.insert(String(parts[0]))
-            }
-        }
-        guard !h264Payloads.isEmpty else { return sdp }
-        let tokens = lines[videoIndex].split(separator: " ").map(String.init)
-        guard tokens.count > 3 else { return sdp }
-        let head = Array(tokens.prefix(3))
-        let payloads = Array(tokens.dropFirst(3))
-        let ordered = payloads.filter { h264Payloads.contains($0) } + payloads.filter { !h264Payloads.contains($0) }
-        guard ordered != payloads else { return sdp }
-        lines[videoIndex] = (head + ordered).joined(separator: " ")
-        return lines.joined(separator: "\r\n")
-    }
-
-    /// Put every H264 payload first in the video m-line, which is the order the
-    /// answerer uses to pick. The official app does the same thing to the robot's
-    /// offer; we are the offerer, so we do it to ours.
-    static func preferVideoH264(_ lines: [String]) -> [String] {
-        guard let first = lines.first, first.hasPrefix("m=video") else { return lines }
-        var h264Payloads: Set<String> = []
-        for line in lines where line.hasPrefix("a=rtpmap:") {
-            let rest = line.dropFirst("a=rtpmap:".count)
-            let parts = rest.split(separator: " ", maxSplits: 1)
-            guard parts.count == 2 else { continue }
-            if parts[1].lowercased().hasPrefix("h264") {
-                h264Payloads.insert(String(parts[0]))
-            }
-        }
-        guard !h264Payloads.isEmpty else { return lines }
-        let tokens = first.split(separator: " ").map(String.init)
-        guard tokens.count > 3 else { return lines }
-        let head = Array(tokens.prefix(3))
-        let payloads = Array(tokens.dropFirst(3))
-        let preferred = payloads.filter { h264Payloads.contains($0) }
-        let rest = payloads.filter { !h264Payloads.contains($0) }
-        guard preferred.count < payloads.count else { return lines }
-        var out = lines
-        out[0] = (head + preferred + rest).joined(separator: " ")
-        return out
-    }
-
-    /// Tell the robot we only accept 720p, by capping `max-fs` (in 16×16
-    /// macroblocks: 80 × 45 = 3600) on every video payload. A software VP8
-    /// encoder is much cheaper at 720p than at 1080p.
-    static func capVideoSection(_ lines: [String]) -> [String] {
-        guard let first = lines.first, first.hasPrefix("m=video") else { return lines }
-        var out: [String] = []
-        var addedBandwidth = false
-        for line in lines {
-            var text = line
-            if text.hasPrefix("a=fmtp:"), !text.contains("max-fs=") {
-                text += ";max-fs=3600"
-            }
-            out.append(text)
-            if !addedBandwidth, line.hasPrefix("m=video") {
-                out.append("b=AS:900")
-                addedBandwidth = true
-            }
-        }
-        return out
-    }
-
-    /// Which video codec and settings the two sides actually agreed on. Without
-    /// this the call log only says "connected", which hides whether the robot is
-    /// encoding software VP8 or hardware H264.
-    static func videoCodecSummary(_ sdp: String) -> String {
-        let normalized = sdp.replacingOccurrences(of: "\r\n", with: "\n")
-        var payloads: [String] = []
-        var codecs: [String: String] = [:]
-        var formats: [String: String] = [:]
-        for rawLine in normalized.split(separator: "\n") {
-            let line = String(rawLine)
-            if line.hasPrefix("m=video") {
-                payloads = line.split(separator: " ").dropFirst(3).map(String.init)
-            } else if line.hasPrefix("a=rtpmap:") {
-                let rest = line.dropFirst("a=rtpmap:".count)
-                let parts = rest.split(separator: " ", maxSplits: 1)
-                if parts.count == 2 { codecs[String(parts[0])] = String(parts[1]) }
-            } else if line.hasPrefix("a=fmtp:") {
-                let rest = line.dropFirst("a=fmtp:".count)
-                let parts = rest.split(separator: " ", maxSplits: 1)
-                if parts.count == 2 { formats[String(parts[0])] = String(parts[1]) }
-            }
-        }
-        guard let first = payloads.first else { return "没有视频段" }
-        let codec = codecs[first] ?? "pt\(first)"
-        if let fmtp = formats[first] {
-            return "\(codec) · \(fmtp.prefix(80))"
-        }
-        return "\(codec)（无 fmtp）"
     }
 
     static func bundleNames(_ sdp: String) -> [String] {

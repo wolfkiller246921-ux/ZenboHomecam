@@ -33,7 +33,16 @@ struct SettingsTab: View {
 
     private var connectionSection: some View {
         Section {
-            LabeledContent("机器人 IP", value: robot.host)
+            HStack(spacing: 8) {
+                TextField("192.168.1.x", text: $robot.host)
+                    .keyboardType(.numbersAndPunctuation)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                Button("应用") {
+                    Task { await robot.connect() }
+                }
+                .buttonStyle(.borderedProminent)
+            }
             TextField("8765 端口", text: $portText)
                 .keyboardType(.numberPad)
                 .onChange(of: portText) { _, value in
@@ -151,8 +160,6 @@ struct SettingsTab: View {
             }
             Toggle("呼叫前先挂断一次", isOn: $homecam.settings.hangupBeforeCall)
             Toggle("使用 STUN", isOn: $homecam.settings.useStun)
-            Toggle("优先 H264（官方做法）", isOn: $homecam.settings.preferH264)
-            Toggle("限制视频分辨率（720p）", isOn: $homecam.settings.limitVideoQuality)
         } header: {
             Text("安全与调试")
         } footer: {
