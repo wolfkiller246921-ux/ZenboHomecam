@@ -1,12 +1,6 @@
-Reorder H264 on the robot's offer, fix the zeroed stats panel
+Read the stats type from RTCStatistics.type, not from values
 
-The robot sends its own offer a few milliseconds after receive_call, so the
-phone usually answers instead of offering. Reordering our own offer therefore
-did nothing; the reorder now happens on the robot's offer before we set it,
-which is exactly what the official app does.
-
-Stats: the panel showed 0kbps / 0fps / 0x0 because the inbound-rtp lookup did
-not match this WebRTC build's field names. The match now accepts kind,
-mediaType or media_type, ignores entries with no media type, and only publishes
-once a video entry is found. The first report also logs the statistic types it
-saw, so a mismatch is visible instead of silent.
+The panel still showed zeros because this WebRTC build exposes the statistic
+type as the RTCStatistics.type property; values has no "type" key, which is why
+the debug line printed "?/video". Both the inbound-rtp and candidate-pair
+lookups now use the property.

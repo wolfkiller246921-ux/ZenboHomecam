@@ -636,19 +636,17 @@ final class HomecamMediaSession: NSObject {
             statsLogged = true
             var sample: [String] = []
             for item in report.statistics.values.prefix(14) {
-                let kind = item.values["type"] as? String ?? "?"
                 let media = (item.values["kind"] as? String)
                     ?? (item.values["mediaType"] as? String)
                     ?? (item.values["media_type"] as? String)
                     ?? "-"
-                sample.append("\(kind)/\(media)")
+                sample.append("\(item.type)/\(media)")
             }
             onLog?("统计条目：\(sample.joined(separator: " "))")
         }
         for item in report.statistics.values {
             let values = item.values
-            let kind = values["type"] as? String ?? ""
-            guard kind == "inbound-rtp" else { continue }
+            guard item.type == "inbound-rtp" else { continue }
             let media = (values["kind"] as? String)
                 ?? (values["mediaType"] as? String)
                 ?? (values["media_type"] as? String)
@@ -665,7 +663,7 @@ final class HomecamMediaSession: NSObject {
         }
         for item in report.statistics.values {
             let values = item.values
-            guard (values["type"] as? String) == "candidate-pair" else { continue }
+            guard item.type == "candidate-pair" else { continue }
             let isSucceeded = (values["state"] as? String) == "succeeded"
                 || (values["selected"] as? NSNumber)?.boolValue == true
             guard isSucceeded else { continue }
