@@ -254,6 +254,11 @@ final class HomecamModel: ObservableObject {
         // 【2026-12-10 用户要求】看家进来默认静音；视频电话仍然默认开，
         // 否则一接起来听不到人说话（0.5.1 是为了修那个才改成 true 的）。
         speakerOn = (settings.callStyle == .videoCall)
+        // 【2026-12-10 修"图标显示静音但其实有声"】
+        // 会话对象自己有一份 speakerOn（默认 true），offer 里的 audio_media_status
+        // 和远端音轨的 isEnabled 取的都是**它**那份，不是这里的 model.speakerOn。
+        // 不同步的话：界面显示静音、实际在出声，要点两下才真静音。
+        mediaSession?.speakerOn = speakerOn
         localCameraOn = true
         recording = false
         recordStartedAt = nil
@@ -744,6 +749,9 @@ final class HomecamModel: ObservableObject {
             strategy: MediaStrategy.at(settings.strategy),
             useStun: settings.useStun
         )
+        // 【2026-12-10】新建的会话默认"有声音"，这里先按当前页面意图同步一次。
+        // 否则首次进看家时：界面图标是静音，实际远端音轨却是 enabled，能听到声音。
+        session.speakerOn = speakerOn
         session.onSend = { [weak self] payload in
             Task { @MainActor in
                 self?.client?.emit(event: "send_msg", args: [payload])

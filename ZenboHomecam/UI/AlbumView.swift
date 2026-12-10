@@ -1,3 +1,4 @@
+import AVKit
 import Photos
 import SwiftUI
 
@@ -27,13 +28,23 @@ struct AlbumView: View {
             if more.photos.isEmpty {
                 emptyState
             } else {
-                LazyVGrid(columns: columns, spacing: 6) {
-                    ForEach(more.photos) { photo in
-                        cell(photo)
-                            .onTapGesture { selected = photo }
+                VStack(spacing: 6) {
+                    // 【2026-12-10】说清楚这里的范围：只列"传到假云端的那部分"，
+                    // 不是机器人整本相册。用户已经发现两边数量对不上。
+                    Text("这里只列看家截图与录像（上传到假云端的那部分）；机器人自己相册里的其它照片不在这里。")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 12)
+                        .padding(.top, 8)
+                    LazyVGrid(columns: columns, spacing: 6) {
+                        ForEach(more.photos) { photo in
+                            cell(photo)
+                                .onTapGesture { selected = photo }
+                        }
                     }
+                    .padding(6)
                 }
-                .padding(6)
             }
         }
         .navigationTitle("相册")
@@ -74,7 +85,18 @@ struct AlbumView: View {
         ZStack {
             Rectangle()
                 .fill(Color(.secondarySystemBackground))
-            if let image = more.images[photo.fileUUID] {
+            if photo.isVideo {
+                // 【2026-12-10】录像（mp4）以前和图片一样去解码，结果永远是灰框。
+                // 现在单独给一个"视频"格子。
+                VStack(spacing: 4) {
+                    Image(systemName: "film")
+                        .font(.title3)
+                        .foregroundStyle(.secondary)
+                    Text("视频")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            } else if let image = more.images[photo.fileUUID] {
                 Image(uiImage: image)
                     .resizable()
                     .scaledToFill()
@@ -93,7 +115,30 @@ struct AlbumView: View {
     private func detail(_ photo: PhotoItem) -> some View {
         ZStack {
             Color.black.ignoresSafeArea()
-            if let image = more.images[photo.fileUUID] {
+            if photo.isVideo {
+                if let url = more.videoFiles[photo.fileUUID] {
+                    VideoPlayer(player: AVPlayer(url: url))
+                        .ignoresSafeArea()
+                } else if more.loadingVideo == photo.fileUUID {
+                    VStack(spacing: 8) {
+                        ProgressView().tint(.white)
+                        Text("正在取录像…").font(.footnote).foregroundStyle(.white.opacity(0.7))
+                    }
+                } else {
+                    VStack(spacing: 10) {
+                        Image(systemName: "film")
+                            .font(.largeTitle)
+                            .foregroundStyle(.white.opacity(0.7))
+                        Text("这一段是录像")
+                            .font(.headline)
+                            .foregroundStyle(.white)
+                        Button("加载并播放") {
+                            Task { _ = await loadVideo(photo) }
+                        }
+                        .buttonStyle(.borderedProminent)
+                    }
+                }
+            } else if let image = more.images[photo.fileUUID] {
                 Image(uiImage: image)
                     .resizable()
                     .scaledToFit()
@@ -113,7 +158,17 @@ struct AlbumView: View {
                             .background(.black.opacity(0.45), in: Circle())
                     }
                     Spacer()
-                    if let image = more.images[photo.fileUUID] {
+                    if photo.isVideo, more.videoFiles[photo.fileUUID] != nil {
+                        Button {
+                            if let url = more.videoFiles[photo.fileUUID] { saveVideo(url) }
+                        } label: {
+                            Image(systemName: "square.and.arrow.down")
+                                .font(.headline)
+                                .foregroundStyle(.white)
+                                .padding(10)
+                                .background(.black.opacity(0.45), in: Circle())
+                        }
+                    } else if let image = more.images[photo.fileUUID] {
                         Button {
                             save(image)
                         } label: {
@@ -140,6 +195,37 @@ struct AlbumView: View {
                     }
                 }
                 .padding(.bottom, 24)
+            }
+        }
+        .task {
+            if photo.isVideo, more.videoFiles[photo.fileUUID] == nil {
+                _ = await loadVideo(photo)
+            }
+        }
+    }
+
+    private func loadVideo(_ photo: PhotoItem) async -> URL? {
+        guard let endpoint else { return nil }
+        return await more.loadVideo(
+            photo,
+            endpoint: endpoint,
+            trust: homecam.settings.trustSelfSigned
+        )
+    }
+
+    private func saveVideo(_ url: URL) {
+        note = "正在存…"
+        PHPhotoLibrary.requestAuthorization(for: .addOnly) { status in
+            guard status == .authorized || status == .limited else {
+                Task { @MainActor in note = "没有相册权限，去系统设置里打开" }
+                return
+            }
+            PHPhotoLibrary.shared().performChanges {
+                PHAssetChangeRequest.creationRequestForAssetFromVideo(atFileURL: url)
+            } completionHandler: { ok, error in
+                Task { @MainActor in
+                    note = ok ? "已存到手机相册" : "保存失败：\(error?.localizedDescription ?? "未知原因")"
+                }
             }
         }
     }

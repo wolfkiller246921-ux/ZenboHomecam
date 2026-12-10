@@ -33,6 +33,13 @@ struct PhotoItem: Identifiable, Equatable {
     let kind: String
 
     var id: String { fileUUID }
+
+    /// 【2026-12-10】FS 列表里混着 mp4（看家录像）和 jpg（截图）。
+    /// 之前不分类型一律当图片解码，视频就变成灰框 —— 用户看到"8 张图 + 3 个灰框"。
+    var isVideo: Bool {
+        let n = fileName.lowercased()
+        return n.hasSuffix(".mp4") || n.hasSuffix(".mov") || n.hasSuffix(".3gp")
+    }
 }
 
 // MARK: - 家长监护常量（照抄官方，别自己编）
@@ -96,6 +103,9 @@ final class MoreService: ObservableObject {
     @Published var albumLoading = false
     @Published var images: [String: UIImage] = [:]
     @Published var loadingImage = ""
+    /// 视频要先下载到临时文件才能播（假云端是自签证书，AVPlayer 直接用 URL 播会被拒）。
+    @Published var videoFiles: [String: URL] = [:]
+    @Published var loadingVideo = ""
 
     // 家长监护
     @Published var parentMessage = ""
@@ -235,12 +245,35 @@ final class MoreService: ObservableObject {
         }
     }
 
-    /// 只补没下载过的那几张，避免每次刷新重下一遍。
+    /// 只补没下载过的那几张，避免每次刷新重下一遍。视频跳过（走 loadVideo）。
     private func loadMissingImages(endpoint: CloudEndpoint, trust: Bool) async {
-        for photo in photos where images[photo.fileUUID] == nil {
+        for photo in photos where !photo.isVideo && images[photo.fileUUID] == nil {
             if let image = await image(for: photo, endpoint: endpoint, trust: trust) {
                 images[photo.fileUUID] = image
             }
+        }
+    }
+
+    /// 把一段录像下到临时文件再播：假云端是自签证书，AVPlayer 直接给 https URL 会被拒。
+    func loadVideo(_ photo: PhotoItem, endpoint: CloudEndpoint, trust: Bool) async -> URL? {
+        if let cached = videoFiles[photo.fileUUID] { return cached }
+        loadingVideo = photo.fileUUID
+        defer { loadingVideo = "" }
+        do {
+            let data = try await cloudRequest(
+                endpoint: endpoint,
+                trust: trust,
+                path: "/api/FS/downloadbyfileid?fileuuid=\(photo.fileUUID)",
+                method: "GET"
+            )
+            let name = photo.fileName.isEmpty ? photo.fileUUID + ".mp4" : photo.fileName
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent(name)
+            try data.write(to: url)
+            videoFiles[photo.fileUUID] = url
+            return url
+        } catch {
+            albumMessage = "视频下载失败：\(error.localizedDescription)"
+            return nil
         }
     }
 
@@ -343,6 +376,11 @@ final class MoreService: ObservableObject {
                 form: form
             )
             parentMessage = Self.describe(category, childMinutes, lockMinutes)
+            // 【2026-12-10】解除后机器人一声不吭，用户不知道到底成没成
+            //（开启时官方会播 TTS，解除不会）。补一句自己的确认。
+            if category == ParentalControl.finish {
+                _ = await runSkill("say", text: "好，已经解除家长监护了。")
+            }
         } catch {
             parentMessage = "发不出去：\(error.localizedDescription)"
         }

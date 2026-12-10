@@ -9,6 +9,8 @@ struct MoreTab: View {
     @EnvironmentObject private var homecam: HomecamModel
     @EnvironmentObject private var more: MoreService
 
+    @State private var showMap = false
+
     var body: some View {
         NavigationStack {
             List {
@@ -43,12 +45,27 @@ struct MoreTab: View {
                             "限制使用时长，到点自动锁定"
                         )
                     }
+                    // 【2026-12-10】地图原来只在"通话/看家全屏页"的顶栏里，
+                    // 不进那个界面根本找不到。这里给一个固定入口。
+                    Button {
+                        showMap = true
+                    } label: {
+                        entry(
+                            "map",
+                            .teal,
+                            "地图 / 建图",
+                            "看地图、关键帧进度、与上一点的距离"
+                        )
+                    }
                 } footer: {
                     Text("相册和家长监护走假云端，技能走机器人的 8765 服务。这三项都不影响看家。")
                 }
             }
             .navigationTitle("更多")
             .navigationBarTitleDisplayMode(.inline)
+            .sheet(isPresented: $showMap) {
+                MapSheet()
+            }
             .task {
                 await more.attach(host: robot.host, port: robot.port, password: robot.password)
             }

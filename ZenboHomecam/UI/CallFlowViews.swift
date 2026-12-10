@@ -260,6 +260,7 @@ struct VideoCallScreen: View {
 /// Read-only map. `/mapstart`, `/mapstop` and `/maprescan` are never called.
 struct MapSheet: View {
     @EnvironmentObject private var robot: RobotService
+    @EnvironmentObject private var more: MoreService
     @Environment(\.dismiss) private var dismiss
 
     @State private var note = ""
@@ -410,6 +411,11 @@ struct MapSheet: View {
             .buttonStyle(.borderedProminent)
             .disabled(robot.mapBusy)
 
+            Text("开始后机器人不会自己走，也不会出声——所以要在这里让它动起来，或者直接用手机看家页的行走键带它走一圈。走一段（1.5 米内）就按一次「打点」，关键帧攒够了地图才会成形。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
             Text("房间列表 \(stat.planningCount) 个 · 建完要回来做标记与校正")
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -487,6 +493,16 @@ struct MapSheet: View {
     private func run(_ path: String, form: [String: String] = [:], stopAfter: Bool = false) {
         Task {
             note = await robot.mapAction(path, form: form)
+            // 【2026-12-10】建图开始/停止时机器人**一点反馈都没有**，
+            // 只有角落里一行小字，用户会以为"点了没反应"。这里让它开口说一句。
+            switch path {
+            case "/mapstart":
+                _ = await more.runSkill("say", text: "好，开始建图了。走远一点就按一下打点。")
+            case "/mapstop":
+                _ = await more.runSkill("say", text: "建图已停止并保存。")
+            default:
+                break
+            }
             if stopAfter {
                 try? await Task.sleep(nanoseconds: 500_000_000)
                 _ = await robot.mapAction("/mapmove", form: ["d": "s"])
