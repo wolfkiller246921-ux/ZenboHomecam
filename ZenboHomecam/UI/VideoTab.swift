@@ -11,23 +11,150 @@ struct VideoTab: View {
         (16, "360P"),
     ]
 
+    @State private var showSettings = false
+
     var body: some View {
         NavigationStack {
-            Form {
-                linkSection
-                playingSection
-                historySection
-                qrSection
-                qualitySection
-                volumeSection
+            VStack(spacing: 0) {
+                linkBar
+                Divider()
+                List {
+                    historySection
+                }
+                .listStyle(.plain)
+                Divider()
+                playerBar
             }
             .navigationTitle("视频")
             .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        showSettings = true
+                    } label: {
+                        Image(systemName: "gearshape")
+                    }
+                }
+            }
+            .sheet(isPresented: $showSettings) {
+                NavigationStack {
+                    Form {
+                        qrSection
+                        qualitySection
+                        volumeSection
+                    }
+                    .navigationTitle("视频设置")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("完成") { showSettings = false }
+                        }
+                    }
+                }
+            }
             .task {
                 await robot.loadHistory()
                 await robot.refreshVideo()
             }
         }
+    }
+
+    /// 顶部固定：粘链接 → 直接播。以前这段在 Form 第一个 Section，
+    /// 播放起来想再推一条得滚回顶部。
+    private var linkBar: some View {
+        HStack(spacing: 8) {
+            TextField("粘贴 B 站链接或 BV 号", text: $robot.videoLink)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .padding(.horizontal, 10)
+                .padding(.vertical, 9)
+                .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            Button {
+                Task {
+                    await robot.playVideo()
+                    await robot.refreshVideo()
+                }
+            } label: {
+                Text("播放")
+                    .font(.callout.weight(.semibold))
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 9)
+                    .background(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(robot.videoLink.trimmingCharacters(in: .whitespaces).isEmpty
+                                  ? Color(.tertiarySystemFill) : ZTheme.brand)
+                    )
+                    .foregroundStyle(.white)
+            }
+            .buttonStyle(.plain)
+            .disabled(robot.videoLink.trimmingCharacters(in: .whitespaces).isEmpty)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+    }
+
+    /// 底部常驻播放条：标题、进度、上一首/播放/停止、音量。
+    /// 以前这些都在 Form 中段，播放时想拖进度得往上滚。
+    private var playerBar: some View {
+        VStack(spacing: 8) {
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(robot.videoTitle.isEmpty ? "没有在播放" : robot.videoTitle)
+                        .font(.footnote.weight(.medium))
+                        .lineLimit(1)
+                    Text("\(seconds(robot.videoPos)) / \(seconds(robot.videoDur)) · \(playStateText)")
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 8)
+                Button {
+                    Task { await robot.toggleVideoPause(robot.videoPlaying) }
+                } label: {
+                    Image(systemName: robot.videoPlaying ? "pause.fill" : "play.fill")
+                        .font(.system(size: 20, weight: .semibold))
+                }
+                .buttonStyle(.plain)
+                .disabled(robot.videoDur <= 0)
+                Button {
+                    Task { await robot.stopVideo() }
+                } label: {
+                    Image(systemName: "stop.fill")
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(.red)
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.horizontal, 14)
+
+            progressSlider
+                .padding(.horizontal, 10)
+
+            HStack(spacing: 8) {
+                Image(systemName: "speaker.fill")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                Slider(
+                    value: Binding(
+                        get: { Double(robot.robotVolume) },
+                        set: { robot.robotVolume = Int($0) }
+                    ),
+                    in: 0...Double(max(robot.volumeMax, 1)),
+                    onEditingChanged: { editing in
+                        if !editing {
+                            Task { await robot.setRobotVolume(robot.robotVolume) }
+                        }
+                    }
+                )
+                .frame(maxWidth: 160)
+                Text("\(robot.robotVolume)")
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                Spacer()
+            }
+            .padding(.horizontal, 14)
+        }
+        .padding(.vertical, 8)
+        .background(Color(.systemBackground))
     }
 
     private var linkSection: some View {

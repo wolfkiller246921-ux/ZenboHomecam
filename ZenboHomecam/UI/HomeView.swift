@@ -1,8 +1,19 @@
 import SwiftUI
 
+/// 首页（UI v2）。
+///
+/// 改版要点（对应未修清单 P0-1/P0-2/P1-4/P1-5/P1-6/P1-7/P2-12）：
+/// - 首屏**不再**塞端点 URL / CUSID / signalNote / callIssue，全部收进「详情」页；
+/// - 机器人 ID 的输入框从首屏移走（点一下弹键盘挡住入口，改错一个字就连不上）；
+/// - 两个入口不再"等宽 + 两种颜色"，改成**实心大卡 + 描边小卡**，主次靠形态；
+/// - 常驻日志删掉，首屏不再满是英文；
+/// - 电量放在状态行，因为"能不能让它走"取决于它。
 struct HomeView: View {
     @EnvironmentObject private var model: HomecamModel
+    @EnvironmentObject private var robot: RobotService
     @Environment(\.scenePhase) private var scenePhase
+
+    @State private var showDetail = false
 
     var body: some View {
         NavigationStack {
@@ -19,18 +30,8 @@ struct HomeView: View {
                     idleContent
                 }
             }
-            .navigationTitle(model.inCallFlow ? "" : "Zenbo 看家")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar(model.inCallFlow ? .hidden : .visible, for: .navigationBar)
+            .toolbar(model.inCallFlow ? .hidden : .hidden, for: .navigationBar)
             .toolbar(model.inCallFlow ? .hidden : .visible, for: .tabBar)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button(model.connectTitle) {
-                        model.toggleConnection()
-                    }
-                    .disabled(model.phase == .contacting)
-                }
-            }
             .onChange(of: model.settings) { _, _ in
                 model.persistSettings()
             }
@@ -42,147 +43,192 @@ struct HomeView: View {
                 }
             }
         }
+        .sheet(isPresented: $showDetail) {
+            ConnectionDetailView()
+        }
     }
 
     private var idleContent: some View {
-        VStack(spacing: 8) {
-            statusCard
-            robotCard
-            callButtons
-            LogPane(lines: model.logs)
-                .frame(height: 110)
-        }
-        .padding(.horizontal, 16)
-        .padding(.bottom, 8)
-    }
-
-    private var statusCard: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 8) {
-                Circle()
-                    .fill(statusColor)
-                    .frame(width: 10, height: 10)
-                Text(model.phase.title)
-                    .font(.headline)
-                Spacer()
-                if model.phase == .contacting {
-                    ProgressView()
-                }
-            }
-            Text(endpointLine)
-                .font(.subheadline.monospaced())
-                .foregroundStyle(.secondary)
-            Text("CUSID \(model.cusId)")
-                .font(.caption.monospaced())
-                .foregroundStyle(.secondary)
-            Text(model.signalNote)
-                .font(.subheadline)
-                .fixedSize(horizontal: false, vertical: true)
-            if let issue = model.callIssue {
-                Text(issue)
-                    .font(.subheadline)
-                    .foregroundStyle(.orange)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+        VStack(alignment: .leading, spacing: 0) {
+            header
             if let failure = model.failureMessage {
-                Text(failure)
-                    .font(.subheadline)
-                    .foregroundStyle(.red)
-                    .fixedSize(horizontal: false, vertical: true)
+                errorBanner(failure)
+                    .padding(.top, 14)
             }
+            Spacer(minLength: 12)
+            homeCameraCard
+                .padding(.top, 18)
+            videoCallCard
+                .padding(.top, 12)
+            Spacer(minLength: 10)
+            hint
         }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .padding(.horizontal, 20)
+        .padding(.bottom, 12)
     }
 
-    private var robotCard: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(model.robotNickname)
-                .font(.title3.weight(.semibold))
-            Text("上一次：\(model.settings.callStyle.title)")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            TextField("机器人 ID", text: $model.settings.robotUID)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .font(.body.monospaced())
-                .padding(10)
-                .background(Color(.tertiarySystemBackground), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-            if let room = model.currentRoom {
-                Text(room)
-                    .font(.caption.monospaced())
-                    .foregroundStyle(.secondary)
-            }
-        }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-    }
+    // MARK: 头部
 
-    /// The official app has two separate entries: the home-camera call (drives
-    /// and looks around) and the video phone (two-way picture, no driving).
-    private var callButtons: some View {
-        HStack(spacing: 12) {
-            entryButton(
-                title: "看家",
-                subtitle: "看画面 · 转头 · 行走",
-                icon: "house.fill",
-                style: .homeCamera,
-                tint: Color(red: 0.91, green: 0.49, blue: 0.20)
-            )
-            entryButton(
-                title: "视频电话",
-                subtitle: "双向画面 · 机器人要接",
-                icon: "video.fill",
-                style: .videoCall,
-                tint: Color(red: 0.20, green: 0.52, blue: 0.96)
-            )
-        }
-    }
-
-    private func entryButton(
-        title: String,
-        subtitle: String,
-        icon: String,
-        style: CallStyle,
-        tint: Color
-    ) -> some View {
+    private var header: some View {
         Button {
-            model.startCall(style: style)
+            showDetail = true
         } label: {
-            VStack(spacing: 4) {
-                Image(systemName: icon)
-                    .font(.title3)
-                Text(title)
-                    .font(.headline)
-                Text(subtitle)
-                    .font(.caption2)
-                    .opacity(0.85)
+            HStack(alignment: .center) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(model.robotNickname)
+                        .font(.system(size: 30, weight: .bold))
+                        .foregroundStyle(.primary)
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(statusColor)
+                            .frame(width: 7, height: 7)
+                        Text(statusLine)
+                            .font(.system(size: 13.5))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                }
+                Spacer()
+                HStack(spacing: 2) {
+                    Text("详情").font(.system(size: 13))
+                    Image(systemName: "chevron.right").font(.system(size: 11, weight: .semibold))
+                }
+                .foregroundStyle(.secondary)
             }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 12)
+            .frame(minHeight: 56)
+            .contentShape(Rectangle())
         }
-        .buttonStyle(.borderedProminent)
-        .tint(tint)
-        .disabled(!model.canCall)
+        .buttonStyle(.plain)
+        .padding(.top, 8)
     }
 
-    private var endpointLine: String {
-        let host = CloudEndpoint.normalizeHost(
-            model.settings.domainOverride.isEmpty ? model.settings.host : model.settings.domainOverride
-        )
-        let shown = host.isEmpty ? "未填写主机" : host
-        return "https://\(shown):\(model.settings.port)"
+    /// 状态行：房间 · 电量 · 充电中。电量来自 8765，没连上就只显示状态。
+    private var statusLine: String {
+        var parts: [String] = []
+        switch model.phase {
+        case .idle: parts.append("未连接")
+        case .contacting: parts.append("正在连接…")
+        case .authenticated: parts.append(model.currentRoom ?? "已连接")
+        case .calling: parts.append("呼叫中")
+        case .robotReady: parts.append("机器人已就绪")
+        case .answered: parts.append("通话中")
+        case .failed: parts.append("连接失败")
+        }
+        if robot.connected {
+            parts.append("\(robot.battery)%")
+            if robot.charging { parts.append("充电中") }
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    // MARK: 入口
+
+    private var homeCameraCard: some View {
+        Button {
+            model.startCall(style: .homeCamera)
+        } label: {
+            HStack(alignment: .top, spacing: 14) {
+                Image(systemName: "house.fill")
+                    .font(.system(size: 22, weight: .semibold))
+                    .foregroundStyle(.white)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("看家")
+                        .font(.system(size: 22, weight: .bold))
+                    Text("看画面 · 转头 · 让它走过去")
+                        .font(.system(size: 13))
+                        .opacity(0.85)
+                }
+                .foregroundStyle(.white)
+                Spacer(minLength: 0)
+                HStack(spacing: 3) {
+                    Text("开始").font(.system(size: 13, weight: .semibold))
+                    Image(systemName: "chevron.right").font(.system(size: 11, weight: .bold))
+                }
+                .foregroundStyle(.white)
+                .padding(.top, 4)
+            }
+            .padding(18)
+            .frame(maxWidth: .infinity, minHeight: 136, alignment: .topLeading)
+            .background(ZTheme.brand, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .shadow(color: ZTheme.cardShadow, radius: 30, x: 0, y: 14)
+        }
+        .buttonStyle(.plain)
+        .disabled(!model.canCall)
+        .opacity(model.canCall ? 1 : 0.5)
+    }
+
+    private var videoCallCard: some View {
+        Button {
+            model.startCall(style: .videoCall)
+        } label: {
+            HStack(spacing: 14) {
+                Image(systemName: "video.fill")
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(ZTheme.brand)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("视频电话")
+                        .font(.system(size: 17.5, weight: .semibold))
+                        .foregroundStyle(.primary)
+                    Text("双向画面 · 机器人要接听")
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(ZTheme.brand.opacity(0.6))
+            }
+            .padding(.horizontal, 18)
+            .frame(maxWidth: .infinity, minHeight: 92)
+            .background(
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .fill(Color(.secondarySystemGroupedBackground))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .stroke(ZTheme.brandSoft, lineWidth: 1.5)
+            )
+        }
+        .buttonStyle(.plain)
+        .disabled(!model.canCall)
+        .opacity(model.canCall ? 1 : 0.5)
+    }
+
+    private var hint: some View {
+        HStack(spacing: 5) {
+            Image(systemName: "info.circle")
+            Text("看家会占住相机，同一时间别开 8765 网页端。")
+        }
+        .font(.system(size: 12.5))
+        .foregroundStyle(.secondary)
+    }
+
+    private func errorBanner(_ text: String) -> some View {
+        Button {
+            showDetail = true
+        } label: {
+            HStack(alignment: .top, spacing: 8) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                Text(text)
+                    .font(.system(size: 13))
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+                Spacer(minLength: 0)
+                Text("查看").font(.system(size: 13, weight: .semibold))
+            }
+            .foregroundStyle(ZTheme.warnFg)
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(ZTheme.warnBg, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        }
+        .buttonStyle(.plain)
     }
 
     private var statusColor: Color {
         switch model.phase {
         case .idle: return .secondary
-        case .contacting: return .orange
-        case .authenticated: return .green
-        case .calling: return .orange
-        case .robotReady, .answered: return .green
+        case .contacting, .calling: return .orange
+        case .authenticated, .robotReady, .answered: return .green
         case .failed: return .red
         }
     }

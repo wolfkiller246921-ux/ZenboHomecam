@@ -1,52 +1,139 @@
 import SwiftUI
 
-/// The only settings screen. Everything the old gear sheet had lives here too,
-/// so there is a single place to look.
+/// 设置首页（UI v2）。
+///
+/// 硬约束：**首屏不出现任何 TextField / Toggle / Slider**。
+/// 以前 7 个 Section、30 多个控件平铺，找东西靠滚，而且"音量"旁边就是"媒体策略"和"改密码"。
+/// 现在只留一张状态卡 + 四行入口，具体配置进二级页。
 struct SettingsTab: View {
     @EnvironmentObject private var robot: RobotService
     @EnvironmentObject private var homecam: HomecamModel
 
-    @State private var portText = ""
-    @State private var nasText = ""
-
     var body: some View {
         NavigationStack {
-            Form {
-                connectionSection
-                statusSection
-                homecamSection
-                musicSection
-                securitySection
-                aboutSection
+            List {
+                statusCard
+
+                Section("连接") {
+                    NavigationLink {
+                        RobotServiceSettingsView()
+                    } label: {
+                        SettingsRow(
+                            icon: "wifi.router",
+                            tint: ZTheme.brand,
+                            title: "机器人服务",
+                            subtitle: "\(robot.host):\(String(robot.port)) · \(robot.connected ? "已连接" : "未连接")"
+                        )
+                    }
+                    NavigationLink {
+                        FakeCloudSettingsView()
+                    } label: {
+                        SettingsRow(
+                            icon: "cloud",
+                            tint: Color(red: 0.30, green: 0.56, blue: 0.90),
+                            title: "假云端",
+                            subtitle: "\(homecam.settings.host):\(String(homecam.settings.port)) · \(homecam.settings.robotUID)"
+                        )
+                    }
+                }
+
+                Section("通话与播放") {
+                    NavigationLink {
+                        CallSettingsView()
+                    } label: {
+                        SettingsRow(
+                            icon: "video",
+                            tint: Color(red: 0.20, green: 0.52, blue: 0.96),
+                            title: "看家与视频电话",
+                            subtitle: MediaStrategy.all[min(homecam.settings.strategy, MediaStrategy.all.count - 1)].title
+                        )
+                    }
+                    NavigationLink {
+                        MediaSettingsView()
+                    } label: {
+                        SettingsRow(
+                            icon: "music.note",
+                            tint: Color(red: 0.85, green: 0.32, blue: 0.45),
+                            title: "音乐与视频",
+                            subtitle: robot.nasBase
+                        )
+                    }
+                }
+
+                Section {
+                    NavigationLink {
+                        AboutSettingsView()
+                    } label: {
+                        SettingsRow(
+                            icon: "info.circle",
+                            tint: Color(white: 0.45),
+                            title: "关于与日志",
+                            subtitle: Self.versionText
+                        )
+                    }
+                }
             }
             .navigationTitle("设置")
-            .navigationBarTitleDisplayMode(.inline)
-            .onAppear {
-                portText = String(robot.port)
-                nasText = robot.nasBase
-            }
-            .onChange(of: robot.port) { _, value in
-                let text = String(value)
-                if portText != text { portText = text }
-            }
+            .task { await robot.refreshRobot() }
         }
     }
 
-    private var aboutSection: some View {
+    /// 首屏唯一一张卡：机器人叫什么、连没连上、电量够不够让它走。
+    private var statusCard: some View {
         Section {
-            LabeledContent("版本") {
-                Text(Self.versionText)
-                    .font(.callout.monospacedDigit())
-                    .foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 8) {
+                    Text("Zenbo").font(.title3.weight(.semibold))
+                    Circle()
+                        .fill(robot.connected ? Color.green : Color.secondary)
+                        .frame(width: 8, height: 8)
+                    Text(robot.connected ? "已连接" : "未连接")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                }
+                HStack(spacing: 0) {
+                    metric("电量", "\(robot.battery)%", warn: robot.battery < 25)
+                    Divider().frame(height: 26)
+                    metric("剩余空间", robot.diskFree.isEmpty ? "—" : robot.diskFree, warn: false)
+                    Divider().frame(height: 26)
+                    metric("负载", robot.robotLoad.isEmpty ? "—" : robot.robotLoad, warn: false)
+                }
+                HStack(spacing: 10) {
+                    Button {
+                        Task { await robot.refreshRobot() }
+                    } label: {
+                        Label("刷新", systemImage: "arrow.clockwise")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+
+                    Button {
+                        Task { await robot.goCharge() }
+                    } label: {
+                        Label("回充电座", systemImage: "bolt.fill")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                }
+                .font(.callout)
             }
-            LabeledContent("机器人") {
-                Text(robot.connected ? "已连接 \(robot.host)" : "未连接 \(robot.host)")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-        } header: {
-            Text("关于")
+            .padding(.vertical, 2)
         }
+    }
+
+    private func metric(_ title: String, _ value: String, warn: Bool) -> some View {
+        VStack(spacing: 2) {
+            Text(value)
+                .font(.callout.weight(.semibold).monospacedDigit())
+                .foregroundStyle(warn ? .orange : .primary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+            Text(title)
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity)
     }
 
     /// Marketing version plus build number, so a screenshot is enough to tell
@@ -56,134 +143,5 @@ struct SettingsTab: View {
         let short = info?["CFBundleShortVersionString"] as? String ?? "?"
         let build = info?["CFBundleVersion"] as? String ?? "?"
         return "\(short)（\(build)）"
-    }
-
-    private var connectionSection: some View {
-        Section {
-            HStack(spacing: 8) {
-                TextField("192.168.1.x", text: $robot.host)
-                    .keyboardType(.numbersAndPunctuation)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                Button("应用") {
-                    Task { await robot.connect() }
-                }
-                .buttonStyle(.borderedProminent)
-            }
-            TextField("8765 端口", text: $portText)
-                .keyboardType(.numberPad)
-                .onChange(of: portText) { _, value in
-                    let digits = value.filter(\.isNumber)
-                    if digits != value { portText = digits }
-                    if let parsed = Int(digits), (1...65535).contains(parsed) {
-                        robot.port = parsed
-                    }
-                }
-            SecureField("网页密码", text: $robot.password)
-            Button("连接 / 重连") {
-                Task { await robot.connect() }
-            }
-            Text(robot.message)
-                .font(.caption)
-                .foregroundStyle(robot.connected ? .green : .secondary)
-        } header: {
-            Text("音乐 · 视频 · 设置 的服务")
-        }
-    }
-
-    private var statusSection: some View {
-        Section("机器人状态") {
-            LabeledContent("版本", value: robot.robotVersion.isEmpty ? "未知" : robot.robotVersion)
-            LabeledContent("电量", value: "\(robot.battery)%")
-            LabeledContent("充电", value: robot.charging ? "正在充电" : "未充电")
-            LabeledContent("剩余空间", value: robot.diskFree.isEmpty ? "未知" : robot.diskFree)
-            HStack(alignment: .top) {
-                Text("负载")
-                Spacer()
-                Text(robot.robotLoad.isEmpty ? "未知" : robot.robotLoad)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.trailing)
-            }
-            Button("刷新状态") {
-                Task { await robot.refreshRobot() }
-            }
-        }
-    }
-
-    private var homecamSection: some View {
-        Section {
-            TextField("假云端主机", text: $homecam.settings.host)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .keyboardType(.URL)
-            TextField("443", value: $homecam.settings.port, format: .number)
-                .keyboardType(.numberPad)
-            TextField("域名覆盖（可留空）", text: $homecam.settings.domainOverride)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-            Toggle("信任自签证书", isOn: $homecam.settings.trustSelfSigned)
-            TextField("机器人 ID", text: $homecam.settings.robotUID)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-        } header: {
-            Text("看家 · 假云端")
-        } footer: {
-            Text("改完要回看家页重新连接。")
-        }
-    }
-
-    private var musicSection: some View {
-        Section {
-            TextField("曲库地址", text: $nasText)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .keyboardType(.URL)
-            Button("保存曲库地址") {
-                Task { await robot.saveNas(nasText) }
-            }
-            HStack {
-                Image(systemName: "speaker.fill")
-                Slider(
-                    value: Binding(
-                        get: { Double(robot.robotVolume) },
-                        set: { robot.robotVolume = Int($0) }
-                    ),
-                    in: 0...Double(max(robot.volumeMax, 1)),
-                    onEditingChanged: { editing in
-                        if !editing {
-                            Task { await robot.setRobotVolume(robot.robotVolume) }
-                        }
-                    }
-                )
-                Text("\(robot.robotVolume)/\(robot.volumeMax)")
-                    .font(.caption.monospacedDigit())
-            }
-        } header: {
-            Text("音乐")
-        } footer: {
-            Text("这条音量就是机器人的媒体音量，音乐和视频共用。曲库地址现在是电脑中转 \(robot.nasBase)，以后机器人搬回同一网段要改成 NAS 的地址。")
-        }
-    }
-
-    private var securitySection: some View {
-        Section {
-            SecureField("新密码（至少 4 位）", text: $robot.newPassword)
-            Button("修改网页密码") {
-                Task { await robot.changePassword() }
-            }
-            .disabled(robot.newPassword.count < 4)
-            Picker("媒体策略", selection: $homecam.settings.strategy) {
-                ForEach(MediaStrategy.all.indices, id: \.self) { index in
-                    Text(MediaStrategy.all[index].title).tag(index)
-                }
-            }
-            Toggle("呼叫前先挂断一次", isOn: $homecam.settings.hangupBeforeCall)
-            Toggle("使用 STUN", isOn: $homecam.settings.useStun)
-        } header: {
-            Text("安全与调试")
-        } footer: {
-            Text("策略在发起呼叫时生效。日常用「B 音视频+通道」；「E 只发视频」没有数据通道，只能看画面，不能遥控。")
-        }
     }
 }

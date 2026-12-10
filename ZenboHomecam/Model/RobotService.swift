@@ -130,8 +130,21 @@ final class RobotService: ObservableObject {
 
     // MARK: - Robot status
 
-    func refreshRobot() async {
-        guard let api else { return }
+    /// 让机器人回充电座（8765 `/charge`）。之前只有通话页的数据通道能做，设置页没有入口。
+    func goCharge() async {
+        guard let api else {
+            message = "还没连上机器人网页服务"
+            return
+        }
+        do {
+            _ = try await api.post("/charge")
+            message = "已让机器人回充电座"
+        } catch {
+            message = "回充失败：\(error.localizedDescription)"
+        }
+    }
+
+    func refreshRobot() async {        guard let api else { return }
         if let health = try? await api.get("/health") {
             robotVersion = health["version"] as? String ?? ""
             battery = health["batt"] as? Int ?? 0
