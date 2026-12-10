@@ -184,8 +184,10 @@ final class MoreService: ObservableObject {
         return reply
     }
 
-    func stopSaying() async {
+    @discardableResult
+    func stopSaying() async -> String {
         sayMessage = await runSkill("say.stop")
+        return sayMessage
     }
 
     // MARK: 相册
