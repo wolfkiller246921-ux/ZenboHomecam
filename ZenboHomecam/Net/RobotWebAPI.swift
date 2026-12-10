@@ -47,6 +47,9 @@ struct VideoHistoryItem: Identifiable, Equatable {
 final class RobotWebAPI {
     private let base: String
     private let session: URLSession
+    /// 【2026-12-10】记下最后一次密码：会话被机器人进程重启清掉后（8765 的会话表在内存里），
+    /// 每个请求都会 401；有密码就能自动重登一次并重试，用户不用手动重启 App。
+    private var lastPassword: String?
 
     init(host: String, port: Int) {
         base = "http://\(host):\(port)"
@@ -58,7 +61,9 @@ final class RobotWebAPI {
     }
 
     func login(password: String) async throws -> [String: Any] {
-        try await post("/login", form: ["pw": password])
+        lastPassword = password
+        let form = "pw=" + (password.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "")
+        return try await send(base + "/login", method: "POST", body: Data(form.utf8), retryOn401: false)
     }
 
     func get(_ path: String, query: [String: String] = [:]) async throws -> [String: Any] {
@@ -97,7 +102,12 @@ final class RobotWebAPI {
         return base + path + "?" + items.joined(separator: "&")
     }
 
-    private func send(_ text: String, method: String, body: Data?) async throws -> [String: Any] {
+    private func send(
+        _ text: String,
+        method: String,
+        body: Data?,
+        retryOn401: Bool = true
+    ) async throws -> [String: Any] {
         guard let url = URL(string: text) else { throw WebError("地址无效：\(text)") }
         var request = URLRequest(url: url)
         request.httpMethod = method
@@ -110,6 +120,17 @@ final class RobotWebAPI {
         }
         let (data, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse else { throw WebError("没有响应") }
+
+        // 401 = 机器人那边的会话没了（它重启过，或者被挤出 8 个上限）。
+        // 用记住的密码重登一次，再把原请求重发一次；只重试一次，避免死循环。
+        if http.statusCode == 401 {
+            if retryOn401, let pw = lastPassword {
+                _ = try? await login(password: pw)
+                return try await send(text, method: method, body: body, retryOn401: false)
+            }
+            throw WebError("机器人服务需要重新登录")
+        }
+
         guard http.statusCode == 200 else { throw WebError("HTTP \(http.statusCode)") }
         if let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
             return object

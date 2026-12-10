@@ -96,6 +96,24 @@ final class RobotService: ObservableObject {
 
     // MARK: - Connection
 
+    /// 【2026-12-10】回到前台时探一次活，坏了就地修好。
+    /// 第一次失败可能已经被 401 自动重登救回来了，所以再试一次；两次都不行才整条重建。
+    func probeAndRepair() async {
+        guard let api else {
+            await connect()
+            return
+        }
+        if (try? await api.get("/health")) != nil { return }
+        if (try? await api.get("/health")) != nil {
+            message = "会话已自动恢复"
+            connected = true
+            return
+        }
+        connected = false
+        message = "机器人服务已断开，正在重连…"
+        await connect()
+    }
+
     func connect() async {
         api = RobotWebAPI(host: host, port: port)
         do {
@@ -118,12 +136,31 @@ final class RobotService: ObservableObject {
         }
     }
 
+    /// 【2026-12-10】轮询失败计数：连续 3 次拿不到 /health 就把连接标记成断开。
+    /// 以前这里是 `guard self.connected else { return }` + 一堆 `try?`，
+    /// 会话失效或断网时界面永远显示"已连接"，实际操作全静默失败。
+    private var pollFailures = 0
+
     func startPolling() {
         pollTask?.cancel()
         pollTask = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 3_000_000_000)
-                guard let self, self.connected else { return }
+                guard let self else { return }
+                if !self.connected { return }
+                let probe = try? await self.api?.get("/health")
+                if probe == nil {
+                    self.pollFailures += 1
+                    if self.pollFailures >= 3 {
+                        self.pollFailures = 0
+                        self.connected = false
+                        self.message = "机器人服务已断开，点「连接」重连"
+                        self.lastError = "连续 3 次探活失败"
+                        return
+                    }
+                } else {
+                    self.pollFailures = 0
+                }
                 await self.refreshMusic()
                 await self.refreshVideo()
             }

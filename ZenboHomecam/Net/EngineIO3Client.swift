@@ -105,6 +105,14 @@ final class EngineIO3Client: NSObject {
     private var mode: TransportMode = .idle
     private var webSocket: URLSessionWebSocketTask?
     private var webSocketReady = false
+
+    // 【2026-12-10】丢心跳判死。
+    // 以前只做"收到 ping 就回 pong"，没有任何超时判断：链路半开（Wi-Fi 切换、
+    // 假云端重启、机器人断线）时 socket 对象还活着，但一个包都发不出去，
+    // 界面就一直停在"已连接"，点看家永远等不到回应。
+    private var pingIntervalMs = 25_000
+    private var lastServerPacketAt = Date()
+    private var heartbeatTimer: Timer?
     private var polling = false
     private var pollTask: Task<Void, Never>?
     private var pendingPosts: [String] = []
@@ -157,6 +165,9 @@ final class EngineIO3Client: NSObject {
         upgradeDecided = false
         stateLock.unlock()
         onLog?("sid=\(info.sid) ping=\(info.pingInterval)ms upgrades=\(info.upgrades.joined(separator: ","))")
+        pingIntervalMs = max(5000, info.pingInterval)
+        lastServerPacketAt = Date()
+        startHeartbeatWatchdog()
         for packet in packets where packet.first != "0" {
             handleEnginePacket(packet)
         }
@@ -188,6 +199,8 @@ final class EngineIO3Client: NSObject {
     }
 
     func close() {
+        heartbeatTimer?.invalidate()
+        heartbeatTimer = nil
         stateLock.lock()
         intentionalClose = true
         mode = .dead
@@ -341,6 +354,7 @@ final class EngineIO3Client: NSObject {
     // MARK: - Packets
 
     private func handleEnginePacket(_ packet: String) {
+        lastServerPacketAt = Date()
         stateLock.lock()
         let current = mode
         stateLock.unlock()
@@ -568,7 +582,32 @@ final class EngineIO3Client: NSObject {
         failReadyIfPending(error)
     }
 
+    /// 每半个 ping 周期查一次"多久没收到服务器任何包"，超过 2.2 个周期判死。
+    /// 半开链路不会触发 onDisconnect，只能靠这个把它揪出来。
+    private func startHeartbeatWatchdog() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.heartbeatTimer?.invalidate()
+            let tick = max(4.0, Double(self.pingIntervalMs) / 2000.0)
+            self.heartbeatTimer = Timer.scheduledTimer(withTimeInterval: tick, repeats: true) { [weak self] _ in
+                guard let self else { return }
+                self.stateLock.lock()
+                let current = self.mode
+                self.stateLock.unlock()
+                if current == .dead || current == .idle { return }
+                let gap = Date().timeIntervalSince(self.lastServerPacketAt)
+                let limit = Double(self.pingIntervalMs) * 2.2 / 1000.0
+                if gap > limit {
+                    self.onLog?("心跳超时：\(Int(gap)) 秒没收到服务器包，判定断开")
+                    self.handleDead("心跳超时")
+                }
+            }
+        }
+    }
+
     private func handleDead(_ reason: String) {
+        heartbeatTimer?.invalidate()
+        heartbeatTimer = nil
         stateLock.lock()
         if mode == .dead {
             stateLock.unlock()

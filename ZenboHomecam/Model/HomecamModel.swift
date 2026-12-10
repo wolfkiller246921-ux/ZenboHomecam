@@ -11,6 +11,14 @@ enum LinkPhase: Equatable {
     case answered
     case failed(String)
 
+    /// 自动重连只在"不该有通话"的状态下做。
+    var isFailedOrIdle: Bool {
+        switch self {
+        case .idle, .failed: return true
+        default: return false
+        }
+    }
+
     var title: String {
         switch self {
         case .idle: return "未连接"
@@ -647,6 +655,7 @@ final class HomecamModel: ObservableObject {
             )
             guard stillCurrent(generation) else { return }
             phase = .authenticated
+            autoReconnectUsed = false   // 连上了，下次掉线还允许自动重试一次
             signalNote = "可以点看家/呼叫。机器人进官方来电界面才算这条链路通。"
             log("authenticated，可以呼叫 \(settings.robotUID)", .inbound)
         } catch {
@@ -741,6 +750,25 @@ final class HomecamModel: ObservableObject {
         phase = .failed(message)
         signalNote = message
         log(message, .error)
+        // 【2026-12-10】掉线后自动重连一次：以前必须手动杀掉 App 再进，
+        // 因为半开链路既不触发 onDisconnect、也没有心跳超时判断。
+        scheduleAutoReconnect()
+    }
+
+    /// 每条"掉线"只自动重试一次；成功了才重置额度，失败就交给用户点重连。
+    private var autoReconnectUsed = false
+
+    private func scheduleAutoReconnect() {
+        guard !autoReconnectUsed else { return }
+        // 通话中不自动重连：会打断用户。
+        guard stage == .idle else { return }
+        autoReconnectUsed = true
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            guard self.phase.isFailedOrIdle else { return }
+            self.log("掉线后自动重连（一次）", .info)
+            self.toggleConnection()
+        }
     }
 
     private func ensureMediaSession() {

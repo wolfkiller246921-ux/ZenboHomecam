@@ -38,6 +38,8 @@ struct HomeView: View {
             .onChange(of: scenePhase) { _, phase in
                 if phase == .active {
                     model.noteForeground()
+                    // 回前台顺手探一次机器人服务；会话被清（它重启过）时能就地修好。
+                    Task { await robot.probeAndRepair() }
                 } else {
                     model.noteBackground()
                 }
