@@ -58,6 +58,7 @@ final class HomecamMediaSession: NSObject {
     private var remoteAudioTrack: RTCAudioTrack?
     private var localAudioTrack: RTCAudioTrack?
     private var localStream: RTCMediaStream?
+    private var localCapturer: RTCCameraVideoCapturer?
     private var started = false
     private var localOfferSet = false
     private var hasRemoteDescription = false
@@ -119,6 +120,8 @@ final class HomecamMediaSession: NSObject {
             self.remoteAudioTrack = nil
             self.speakerOn = false
             self.stopStats()
+            self.localCapturer?.stopCapture()
+            self.localCapturer = nil
             self.localChannel?.delegate = nil
             self.remoteChannel?.delegate = nil
             self.localChannel?.close()
@@ -171,6 +174,9 @@ final class HomecamMediaSession: NSObject {
             let videoSource = factory.videoSource()
             let localVideo = factory.videoTrack(with: videoSource, trackId: "ARDAMSv0")
             stream.addVideoTrack(localVideo)
+            if sendLocalVideo {
+                startSendingCamera(source: videoSource)
+            }
         }
         pc.add(stream)
         localStream = stream
@@ -560,6 +566,36 @@ final class HomecamMediaSession: NSObject {
         onDataChannelOpen?(open)
     }
 
+    /// Turn on the phone camera and feed it into the same video track, so the
+    /// robot's callee screen has something to render on its end.
+    private func startSendingCamera(source: RTCVideoSource) {
+        let capturer = RTCCameraVideoCapturer(delegate: source)
+        let devices = RTCCameraVideoCapturer.captureDevices()
+        guard let device = devices.first(where: { $0.position == .front }) ?? devices.first else {
+            onLog?("双向视频：没找到摄像头")
+            return
+        }
+        let formats = RTCCameraVideoCapturer.supportedFormats(for: device)
+        let targetArea: Int32 = 640 * 480
+        let format = formats.min { a, b in
+            let da = abs(a.dimensions.width * a.dimensions.height - targetArea)
+            let db = abs(b.dimensions.width * b.dimensions.height - targetArea)
+            return da < db
+        }
+        guard let format else {
+            onLog?("双向视频：摄像头没有可用格式")
+            return
+        }
+        let fps = min(30, max(15, Int(format.maxFrameRate)))
+        capturer.startCapture(with: device, format: format, fps: fps) { [weak self] error in
+            if let error {
+                self?.onMain { self?.onLog?("双向视频启动失败：\(error.localizedDescription)") }
+            }
+        }
+        localCapturer = capturer
+        onLog?("双向视频：手机摄像头 \(Int(format.dimensions.width))×\(Int(format.dimensions.height)) @\(fps)fps")
+    }
+
     private func attach(video track: RTCVideoTrack?) {
         guard videoTrack !== track else { return }
         videoTrack = track
@@ -592,6 +628,8 @@ final class HomecamMediaSession: NSObject {
     }
 
     var speakerOn = false
+    /// Send the phone camera to the robot.
+    var sendLocalVideo = false
 
     private var statsTimer: Timer?
     private var lastBytes: Int64 = 0

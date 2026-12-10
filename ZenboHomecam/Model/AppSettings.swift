@@ -38,6 +38,9 @@ struct AppSettings: Codable, Equatable {
     /// The robot turns its own TCP candidates off; STUN is useless on a LAN and
     /// adds noise. Off by default.
     var useStun: Bool = false
+    /// Send the phone camera to the robot so it can show us on its screen.
+    /// Off by default: it opens the camera and adds upload traffic.
+    var sendLocalVideo: Bool = false
 
     private static let storageKey = "zenbohomecam.settings"
 
@@ -45,7 +48,7 @@ struct AppSettings: Codable, Equatable {
 
     enum CodingKeys: String, CodingKey {
         case host, port, domainOverride, trustSelfSigned, robotUID, callStyle
-        case strategy, hangupBeforeCall, useStun
+        case strategy, hangupBeforeCall, useStun, sendLocalVideo
     }
 
     init(from decoder: Decoder) throws {
@@ -56,9 +59,13 @@ struct AppSettings: Codable, Equatable {
         trustSelfSigned = try container.decodeIfPresent(Bool.self, forKey: .trustSelfSigned) ?? true
         robotUID = try container.decodeIfPresent(String.self, forKey: .robotUID) ?? FakeCloudIdentity.robotUID
         callStyle = try container.decodeIfPresent(CallStyle.self, forKey: .callStyle) ?? .homeCamera
-        strategy = try container.decodeIfPresent(Int.self, forKey: .strategy) ?? 1
+        // The list is now [B, E]; the old one was [A, B, C, D, E]. Map old
+        // indices onto the new two so a saved 4 (E) still means E.
+        let saved = try container.decodeIfPresent(Int.self, forKey: .strategy) ?? 0
+        strategy = (saved == 4) ? 1 : 0
         hangupBeforeCall = try container.decodeIfPresent(Bool.self, forKey: .hangupBeforeCall) ?? false
         useStun = try container.decodeIfPresent(Bool.self, forKey: .useStun) ?? false
+        sendLocalVideo = try container.decodeIfPresent(Bool.self, forKey: .sendLocalVideo) ?? false
     }
 
     static func load() -> AppSettings {
@@ -88,32 +95,14 @@ struct MediaStrategy {
 
     static let all: [MediaStrategy] = [
         MediaStrategy(
-            title: "A 官方看家",
-            detail: "只发视频+数据通道，完全照官方安卓的请求形状。",
-            includeAudio: false, includeVideo: true, includeData: true,
-            legacyData: true, offerDelay: 0.35
-        ),
-        MediaStrategy(
-            title: "B 音视频+通道（老写法）",
-            detail: "音频、视频、数据通道都发，数据段用机器人认识的老写法。",
+            title: "B 音视频+通道",
+            detail: "音频、视频、数据通道都发，数据段用机器人认识的老写法。日常用这个。",
             includeAudio: true, includeVideo: true, includeData: true,
             legacyData: true, offerDelay: 0.35
         ),
         MediaStrategy(
-            title: "C 音视频+通道（新写法）",
-            detail: "同 B，但数据段用画面库原生写法（不改写）。",
-            includeAudio: true, includeVideo: true, includeData: true,
-            legacyData: false, offerDelay: 0.35
-        ),
-        MediaStrategy(
-            title: "D 等机器人先发",
-            detail: "先等 2 秒；机器人自己发请求就回答它，否则自己发。",
-            includeAudio: true, includeVideo: true, includeData: true,
-            legacyData: true, offerDelay: 2.0
-        ),
-        MediaStrategy(
-            title: "E 只发视频（不带通道）",
-            detail: "诊断用：完全不提数据通道。若这条能出画面，说明是通道那一段把机器人搞挂了。",
+            title: "E 只发视频（诊断）",
+            detail: "诊断用：完全不提数据通道。画面出不来时用它判断是不是通道把机器人搞挂。注意：这条没有遥控。",
             includeAudio: false, includeVideo: true, includeData: false,
             legacyData: true, offerDelay: 0.35
         ),

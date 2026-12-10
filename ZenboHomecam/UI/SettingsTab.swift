@@ -16,7 +16,9 @@ struct SettingsTab: View {
                 statusSection
                 homecamSection
                 musicSection
+                bidirectionalSection
                 securitySection
+                aboutSection
             }
             .navigationTitle("设置")
             .navigationBarTitleDisplayMode(.inline)
@@ -29,6 +31,43 @@ struct SettingsTab: View {
                 if portText != text { portText = text }
             }
         }
+    }
+
+    private var bidirectionalSection: some View {
+        Section {
+            Toggle("发送手机画面（双向视频）", isOn: $homecam.settings.sendLocalVideo)
+            Text("打开后机器人屏幕上会显示你手机的摄像头画面。会额外占用手机电量和上行带宽。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        } header: {
+            Text("双向视频")
+        }
+    }
+
+    private var aboutSection: some View {
+        Section {
+            LabeledContent("版本") {
+                Text(Self.versionText)
+                    .font(.callout.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+            LabeledContent("机器人") {
+                Text(robot.connected ? "已连接 \(robot.host)" : "未连接 \(robot.host)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        } header: {
+            Text("关于")
+        }
+    }
+
+    /// Marketing version plus build number, so a screenshot is enough to tell
+    /// which IPA is actually installed.
+    static var versionText: String {
+        let info = Bundle.main.infoDictionary
+        let short = info?["CFBundleShortVersionString"] as? String ?? "?"
+        let build = info?["CFBundleVersion"] as? String ?? "?"
+        return "\(short)（\(build)）"
     }
 
     private var connectionSection: some View {

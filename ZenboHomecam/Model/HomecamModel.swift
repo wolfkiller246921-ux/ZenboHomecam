@@ -478,6 +478,7 @@ final class HomecamModel: ObservableObject {
                 }
             }
         }
+        session.sendLocalVideo = settings.sendLocalVideo
         session.onDataChannelOpen = { [weak self] open in
             Task { @MainActor in
                 self?.dataChannelReady = open
