@@ -285,9 +285,6 @@ struct VideoCallScreen: View {
         }
         .buttonStyle(.plain)
     }
-        .padding(.horizontal, 16)
-        .padding(.top, 10)
-    }
 
     private func control(
         icon: String,
