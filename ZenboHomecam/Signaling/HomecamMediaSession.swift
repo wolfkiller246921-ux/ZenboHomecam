@@ -578,8 +578,8 @@ final class HomecamMediaSession: NSObject {
         let formats = RTCCameraVideoCapturer.supportedFormats(for: device)
         let targetArea: Int32 = 640 * 480
         let format = formats.min { a, b in
-            let da = abs(a.dimensions.width * a.dimensions.height - targetArea)
-            let db = abs(b.dimensions.width * b.dimensions.height - targetArea)
+            let da = abs(size(of: a).width * size(of: a).height - targetArea)
+            let db = abs(size(of: b).width * size(of: b).height - targetArea)
             return da < db
         }
         guard let format else {
@@ -593,7 +593,12 @@ final class HomecamMediaSession: NSObject {
             }
         }
         localCapturer = capturer
-        onLog?("双向视频：手机摄像头 \(Int(format.dimensions.width))×\(Int(format.dimensions.height)) @\(fps)fps")
+        let chosen = size(of: format)
+        onLog?("双向视频：手机摄像头 \(chosen.width)×\(chosen.height) @\(fps)fps")
+    }
+
+    private func size(of format: AVCaptureDevice.Format) -> CMVideoDimensions {
+        CMVideoFormatDescriptionGetDimensions(format.formatDescription)
     }
 
     private func attach(video track: RTCVideoTrack?) {

@@ -1,14 +1,4 @@
-Show the installed version, prune strategies, add two-way video
+Read the capture size from the format description
 
-Version: Settings gains an About section with the short version and build
-number, so a screenshot is enough to tell which IPA is running. The build
-number finally moves off 1.
-
-Strategies: the list is now just B (daily) and E (diagnostic). A, C and D were
-leftovers from the search for a working shape; D's premise was disproven
-because the robot never offers. Saved indices are migrated on load so an old
-"E" value still selects E.
-
-Two-way video: a new switch starts the phone camera and feeds it into the same
-video track, so the robot's callee screen has something to render. Off by
-default because it opens the camera and adds upload traffic.
+AVCaptureDevice.Format has no dimensions member in Swift, so the frame size
+comes from CMVideoFormatDescriptionGetDimensions.
