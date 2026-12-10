@@ -1,11 +1,1 @@
-Drop the SDP caps so the robot picks its own quality
-
-Three experiments showed the 720p cap only shrank the picture: with max-fs set
-the robot encoded 640x360 at 24fps, and it stayed 17fps even after the encoder
-had a free core. The H264 preference never took effect either, because the
-robot puts VP8 first in its own answer, so both switches are gone.
-
-The robot's address is now editable with an apply button. It was a read-only
-label, and a DHCP change from .138 to .137 silently broke the 8765 link, which
-also meant the call boost never ran and cost the robot a core per call. That
-path now says so instead of failing quietly.
+Restore the codec summary helper that the last cleanup removed

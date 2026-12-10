@@ -988,6 +988,36 @@ enum PlanBOfferAligner {
         return Result(sdp: rebuilt, changed: rebuilt != original)
     }
 
+    /// Which video codec and settings the two sides actually agreed on. Without
+    /// this the call log only says "connected", which hides whether the robot is
+    /// encoding software VP8 or hardware H264.
+    static func videoCodecSummary(_ sdp: String) -> String {
+        let normalized = sdp.replacingOccurrences(of: "\r\n", with: "\n")
+        var payloads: [String] = []
+        var codecs: [String: String] = [:]
+        var formats: [String: String] = [:]
+        for rawLine in normalized.split(separator: "\n") {
+            let line = String(rawLine)
+            if line.hasPrefix("m=video") {
+                payloads = line.split(separator: " ").dropFirst(3).map(String.init)
+            } else if line.hasPrefix("a=rtpmap:") {
+                let rest = line.dropFirst("a=rtpmap:".count)
+                let parts = rest.split(separator: " ", maxSplits: 1)
+                if parts.count == 2 { codecs[String(parts[0])] = String(parts[1]) }
+            } else if line.hasPrefix("a=fmtp:") {
+                let rest = line.dropFirst("a=fmtp:".count)
+                let parts = rest.split(separator: " ", maxSplits: 1)
+                if parts.count == 2 { formats[String(parts[0])] = String(parts[1]) }
+            }
+        }
+        guard let first = payloads.first else { return "没有视频段" }
+        let codec = codecs[first] ?? "pt\(first)"
+        if let fmtp = formats[first] {
+            return "\(codec) · \(fmtp.prefix(80))"
+        }
+        return "\(codec)（无 fmtp）"
+    }
+
     static func bundleNames(_ sdp: String) -> [String] {
         for line in sdp.replacingOccurrences(of: "\r\n", with: "\n").split(separator: "\n") where line.hasPrefix("a=group:BUNDLE") {
             return line.dropFirst("a=group:BUNDLE".count).split(separator: " ").map { String($0) }.filter { !$0.isEmpty }
