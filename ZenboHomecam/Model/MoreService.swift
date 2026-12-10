@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 import UIKit
 
@@ -106,6 +107,8 @@ final class MoreService: ObservableObject {
     /// 视频要先下载到临时文件才能播（假云端是自签证书，AVPlayer 直接用 URL 播会被拒）。
     @Published var videoFiles: [String: URL] = [:]
     @Published var loadingVideo = ""
+    /// 录像的封面帧（格子里的缩略图）。
+    @Published var videoThumbs: [String: UIImage] = [:]
 
     // 家长监护
     @Published var parentMessage = ""
@@ -245,13 +248,37 @@ final class MoreService: ObservableObject {
         }
     }
 
-    /// 只补没下载过的那几张，避免每次刷新重下一遍。视频跳过（走 loadVideo）。
+    /// 补没下载过的：图片解成 UIImage，录像生成封面帧。
     private func loadMissingImages(endpoint: CloudEndpoint, trust: Bool) async {
-        for photo in photos where !photo.isVideo && images[photo.fileUUID] == nil {
-            if let image = await image(for: photo, endpoint: endpoint, trust: trust) {
+        for photo in photos {
+            if photo.isVideo {
+                if videoThumbs[photo.fileUUID] == nil {
+                    _ = await videoThumb(for: photo, endpoint: endpoint, trust: trust)
+                }
+                continue
+            }
+            if images[photo.fileUUID] == nil,
+               let image = await image(for: photo, endpoint: endpoint, trust: trust) {
                 images[photo.fileUUID] = image
             }
         }
+    }
+
+    /// 录像封面帧：先确保视频下到本地，再用 AVAssetImageGenerator 抓第 1 秒。
+    /// 之前格子只显示一个胶片图标，用户说"看不到预览"。
+    func videoThumb(for photo: PhotoItem, endpoint: CloudEndpoint, trust: Bool) async -> UIImage? {
+        if let cached = videoThumbs[photo.fileUUID] { return cached }
+        guard let url = await loadVideo(photo, endpoint: endpoint, trust: trust) else { return nil }
+        let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
+        generator.appliesPreferredTrackTransform = true
+        generator.maximumSize = CGSize(width: 480, height: 480)
+        let atOne = CMTime(seconds: 1, preferredTimescale: 600)
+        let cg = (try? generator.copyCGImage(at: atOne, actualTime: nil))
+            ?? (try? generator.copyCGImage(at: .zero, actualTime: nil))
+        guard let cg else { return nil }
+        let image = UIImage(cgImage: cg)
+        videoThumbs[photo.fileUUID] = image
+        return image
     }
 
     /// 把一段录像下到临时文件再播：假云端是自签证书，AVPlayer 直接给 https URL 会被拒。
@@ -378,8 +405,18 @@ final class MoreService: ObservableObject {
             parentMessage = Self.describe(category, childMinutes, lockMinutes)
             // 【2026-12-10】解除后机器人一声不吭，用户不知道到底成没成
             //（开启时官方会播 TTS，解除不会）。补一句自己的确认。
+            //
+            // 为什么延迟 2.5 秒：解除那一刻机器人还停在锁定态（屏幕只显示倒计时、
+            // 唤醒词是关的），立刻让它说话会被它自己压掉 —— 18:16 实测就是"发了但没声"。
+            // 等它把锁放掉再开口。
             if category == ParentalControl.finish {
-                _ = await runSkill("say", text: "好，已经解除家长监护了。")
+                Task { [weak self] in
+                    try? await Task.sleep(nanoseconds: 2_500_000_000)
+                    guard let self else { return }
+                    let said = await self.runSkill("say", text: "好，已经解除家长监护了。")
+                    // 把结果也写到界面上，万一还是没声，至少能看到卡在哪一步。
+                    self.parentMessage += " · " + said
+                }
             }
         } catch {
             parentMessage = "发不出去：\(error.localizedDescription)"

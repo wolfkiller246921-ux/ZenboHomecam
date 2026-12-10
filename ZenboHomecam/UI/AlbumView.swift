@@ -86,15 +86,26 @@ struct AlbumView: View {
             Rectangle()
                 .fill(Color(.secondarySystemBackground))
             if photo.isVideo {
-                // 【2026-12-10】录像（mp4）以前和图片一样去解码，结果永远是灰框。
-                // 现在单独给一个"视频"格子。
-                VStack(spacing: 4) {
-                    Image(systemName: "film")
-                        .font(.title3)
-                        .foregroundStyle(.secondary)
-                    Text("视频")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
+                // 有封面帧就显示封面 + 播放角标；没有就退回胶片图标。
+                if let thumb = more.videoThumbs[photo.fileUUID] {
+                    Image(uiImage: thumb)
+                        .resizable()
+                        .scaledToFill()
+                        .overlay(alignment: .bottomLeading) {
+                            Image(systemName: "play.circle.fill")
+                                .font(.title3)
+                                .foregroundStyle(.white.opacity(0.9))
+                                .padding(6)
+                        }
+                } else {
+                    VStack(spacing: 4) {
+                        Image(systemName: "film")
+                            .font(.title3)
+                            .foregroundStyle(.secondary)
+                        Text("视频")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
                 }
             } else if let image = more.images[photo.fileUUID] {
                 Image(uiImage: image)
