@@ -239,6 +239,9 @@ struct ParentalView: View {
             } label: {
                 Label("锁定机器人", systemImage: "lock.fill")
                     .frame(maxWidth: .infinity, alignment: .leading)
+                    // 【2026-12-11 18:48】List 里的 Button 被 disabled 时不一定会自动变灰，
+                    // 用户实测"点不了但看着像能点"。这里显式降色，让置灰肉眼可见。
+                    .foregroundStyle(more.parentMode == 1 ? Color.secondary : Color.primary)
             }
             // 【2026-12-11 17:22】儿童时间进行中时置灰。
             // 官方 GcmEventService:481-508 规定：监护有效期内收到 START(mode2) 只会重传状态、
