@@ -154,6 +154,9 @@ struct SlamView: View {
     }
 
     /// 官方是 `body_*_event_down` / `up` 成对：按下开始走、松手立刻停。
+    ///
+    /// 【2026-12-11】原来四个方向共用一个 `isPressed`，按"左转"时"往上走"也会
+    /// 被当成已按下，松手还会互相发 up。改成记"当前是哪个方向按着"，只允许一个。
     private func holdButton(_ title: String, _ icon: String, _ dir: String) -> some View {
         Image(systemName: icon)
             .font(.system(size: 18, weight: .semibold))
@@ -167,17 +170,20 @@ struct SlamView: View {
             .gesture(
                 DragGesture(minimumDistance: 0)
                     .onChanged { _ in
-                        if !isPressed { isPressed = true; slam.hold(dir, down: true) }
+                        guard pressedDir == nil else { return }
+                        pressedDir = dir
+                        slam.hold(dir, down: true)
                     }
                     .onEnded { _ in
-                        isPressed = false
+                        guard pressedDir == dir else { return }
+                        pressedDir = nil
                         slam.hold(dir, down: false)
                     }
             )
             .accessibilityLabel(title)
     }
 
-    @State private var isPressed = false
+    @State private var pressedDir: String?
 
     // MARK: - 日志
 

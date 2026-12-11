@@ -199,27 +199,34 @@ final class HomecamMediaSession: NSObject {
         peerConnection = pc
         startStats(pc)
 
-        let stream = factory.mediaStream(withStreamId: "ARDAMS")
-        if strategy.includeAudio {
-            let audioSource = factory.audioSource(with: nil)
-            let audioTrack = factory.audioTrack(with: audioSource, trackId: "ARDAMSa0")
-            audioTrack.isEnabled = micOn
-            localAudioTrack = audioTrack
-            stream.addAudioTrack(audioTrack)
-        }
-        if strategy.includeVideo {
-            let videoSource = factory.videoSource()
-            let localVideo = factory.videoTrack(with: videoSource, trackId: "ARDAMSv0")
-            stream.addVideoTrack(localVideo)
-            localVideoTrack = localVideo
-            localVideoSource = videoSource
-            onLocalVideoTrack?(localVideo)
-            if sendLocalVideo {
-                startSendingCamera(source: videoSource)
+        // 【2026-12-11】只有确实要发音视频时才建流。
+        // 建图模式下音视频全关，若还 `pc.add(stream)`，即使 stream 为空，
+        // SDP 也可能多出 audio/video 段，和机器人 offer 对不齐 → 协商失败。
+        if strategy.includeAudio || strategy.includeVideo {
+            let stream = factory.mediaStream(withStreamId: "ARDAMS")
+            if strategy.includeAudio {
+                let audioSource = factory.audioSource(with: nil)
+                let audioTrack = factory.audioTrack(with: audioSource, trackId: "ARDAMSa0")
+                audioTrack.isEnabled = micOn
+                localAudioTrack = audioTrack
+                stream.addAudioTrack(audioTrack)
             }
+            if strategy.includeVideo {
+                let videoSource = factory.videoSource()
+                let localVideo = factory.videoTrack(with: videoSource, trackId: "ARDAMSv0")
+                stream.addVideoTrack(localVideo)
+                localVideoTrack = localVideo
+                localVideoSource = videoSource
+                onLocalVideoTrack?(localVideo)
+                if sendLocalVideo {
+                    startSendingCamera(source: videoSource)
+                }
+            }
+            pc.add(stream)
+            localStream = stream
+        } else {
+            onLog?("纯通道模式：不建媒体流，只等机器人的数据段")
         }
-        pc.add(stream)
-        localStream = stream
         onLog?("策略 \(strategy.title)：音频 \(strategy.includeAudio ? "开" : "关")，视频 \(strategy.includeVideo ? "开" : "关")，数据段 \(strategy.legacyData ? "老写法" : "新写法")")
 
         let audioSession = RTCAudioSession.sharedInstance()

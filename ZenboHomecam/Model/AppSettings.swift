@@ -106,6 +106,18 @@ struct MediaStrategy {
         ),
     ]
 
+    /// 【2026-12-11】建图专用：机器人发 offer、我们只应答，SDP 里**不能多出音视频段**。
+    ///
+    /// 建图链路上机器人只谈 `SLAM user` 这一个数据通道。answer 若带上额外的 m= 段
+    /// （audio/video），和 offer 对不齐，`setRemoteDescription` 之后协商直接失败。
+    /// 所以这里三个 include 全关，`offerDelay` 也无意义（建图不发本地 offer）。
+    static let slam = MediaStrategy(
+        title: "S 建图（纯通道）",
+        detail: "建图专用：机器人发 offer，本机只应答数据通道，不提音视频。",
+        includeAudio: false, includeVideo: false, includeData: false,
+        legacyData: false, offerDelay: 0
+    )
+
     static func at(_ index: Int) -> MediaStrategy {
         // Out-of-range must fall back to B (the working one), not to E.
         guard index >= 0 && index < all.count else { return all[0] }

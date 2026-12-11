@@ -43,10 +43,9 @@ final class SlamLink {
 
     func connect(host: String, port: UInt16 = 9256) {
         close()
-        guard let nwPort = NWEndpoint.Port(rawValue: port) else {
-            state = .failed("端口不对")
-            return
-        }
+        // `NWEndpoint.Port(rawValue:)` 不是可失败的，不能写 guard let——
+        // CI 那一版就是在这里挂的。端口越界由 NWConnection 自己报错。
+        let nwPort = NWEndpoint.Port(rawValue: port)
         state = .connecting
         onLog?("连 \(host):\(port)")
         let conn = NWConnection(

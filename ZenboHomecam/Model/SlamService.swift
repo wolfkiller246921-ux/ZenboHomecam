@@ -104,7 +104,9 @@ final class SlamService: ObservableObject {
                 Task { @MainActor in self?.handleLinkState(st) }
             }
 
-            let session = HomecamMediaSession()
+            // 建图必须用纯通道策略：机器人 offer 里只有 `SLAM user` 数据段，
+            // 我们这边多提音视频会让 answer 对不上。也不走 STUN（同一局域网直连）。
+            let session = HomecamMediaSession(strategy: .slam, useStun: false)
             self.session = session
             session.onLog = { [weak self] text in
                 Task { @MainActor in self?.log(text) }
