@@ -43,9 +43,13 @@ final class SlamLink {
 
     func connect(host: String, port: UInt16 = 9256) {
         close()
-        // `NWEndpoint.Port(rawValue:)` 不是可失败的，不能写 guard let——
-        // CI 那一版就是在这里挂的。端口越界由 NWConnection 自己报错。
-        let nwPort = NWEndpoint.Port(rawValue: port)
+        // 【2026-12-11 修正】`NWEndpoint.Port(rawValue:)` **是**可失败的（CI 报错原文：
+        // "value of optional type 'NWEndpoint.Port?' must be unwrapped"）。
+        // 上一版我误判成非可选、把 guard 去掉，结果编译挂在同一条上。
+        guard let nwPort = NWEndpoint.Port(rawValue: port) else {
+            state = .failed("端口 \(port) 不合法")
+            return
+        }
         state = .connecting
         onLog?("连 \(host):\(port)")
         let conn = NWConnection(
@@ -54,7 +58,9 @@ final class SlamLink {
         )
         connection = conn
 
-        conn.stateUpdateHandler = { [weak self] newState in
+        // 显式标注类型：上面的 Port 错误会让推断链断掉，这里不标就会一起报
+        // "cannot infer type of closure parameter"。
+        conn.stateUpdateHandler = { [weak self] (newState: NWConnection.State) in
             guard let self else { return }
             switch newState {
             case .ready:

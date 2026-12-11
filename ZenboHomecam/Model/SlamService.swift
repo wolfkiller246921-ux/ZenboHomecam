@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import UIKit
 import WebRTC
 
 /// 建图会话：把「8765 起会话 → 9256 连机器人 → WebRTC 握手 → SLAM user 收发」粘在一起。
