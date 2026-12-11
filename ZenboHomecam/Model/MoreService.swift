@@ -442,9 +442,10 @@ final class MoreService: ObservableObject {
     private static func describe(_ category: String, _ child: Int, _ lock: Int) -> String {
         switch category {
         case ParentalControl.ready:
-            return "已让机器人检查家长监护状态（只读，不改设置）"
+            // 【2026-12-11】READY 是「开始儿童使用时间」，不是只读检查
+            return "已开始儿童时间：可用 \(child) 分钟，之后自动锁定 \(lock) 分钟"
         case ParentalControl.start:
-            return "已发送：可用 \(child) 分钟，之后锁定 \(lock) 分钟"
+            return "已立即锁定 \(lock) 分钟"
         case ParentalControl.finish:
             return "已发送解除"
         default:

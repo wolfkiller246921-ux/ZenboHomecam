@@ -21,6 +21,7 @@ struct ParentalView: View {
     @State private var tts = ParentalControl.ttsPresets[0]
     @State private var customTTS = ""
     @State private var confirmingStart = false
+    @State private var confirmingLock = false
     @State private var confirmingFinish = false
 
     private var endpoint: CloudEndpoint? {
@@ -53,13 +54,23 @@ struct ParentalView: View {
         .navigationTitle("家长监护")
         .navigationBarTitleDisplayMode(.inline)
         .task { await refreshState() }
-        .alert("现在开始限制？", isPresented: $confirmingStart) {
+        .alert("开始儿童时间？", isPresented: $confirmingStart) {
             Button("开始", role: .destructive) {
+                // 【2026-12-11】官方语义：READY = mode 1 = 儿童使用时间开始计时。
+                // 之前这里发的是 START（= 立即锁定），所以点「开启」会跳过儿童阶段直接锁。
+                Task { await send(ParentalControl.ready) }
+            }
+            Button("取消", role: .cancel) { }
+        } message: {
+            Text("机器人可以正常使用 \(childMinutes) 分钟；时间到了会自己进入锁定 \(lockMinutes) 分钟，并播放你设的传话。锁定期间它听不见唤醒词。")
+        }
+        .alert("立即锁定机器人？", isPresented: $confirmingLock) {
+            Button("锁定", role: .destructive) {
                 Task { await send(ParentalControl.start) }
             }
             Button("取消", role: .cancel) { }
         } message: {
-            Text("机器人可用 \(childMinutes) 分钟后自动锁定 \(lockMinutes) 分钟。锁定期间它会听不见唤醒词。")
+            Text("不等儿童时间结束，马上锁定 \(lockMinutes) 分钟。锁定期间它听不见唤醒词，只能在这一页解除。")
         }
         .alert("解除锁定？", isPresented: $confirmingFinish) {
             Button("解除", role: .destructive) {
@@ -218,7 +229,15 @@ struct ParentalView: View {
             Button {
                 confirmingStart = true
             } label: {
-                Label("开启家长监护", systemImage: "timer")
+                Label("开始儿童时间", systemImage: "timer")
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .disabled(more.parentBusy || endpoint == nil)
+
+            Button {
+                confirmingLock = true
+            } label: {
+                Label("锁定机器人", systemImage: "lock.fill")
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             .disabled(more.parentBusy || endpoint == nil)

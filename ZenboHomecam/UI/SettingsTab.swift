@@ -97,7 +97,12 @@ struct SettingsTab: View {
                     Divider().frame(height: 26)
                     metric("剩余空间", robot.diskFree.isEmpty ? "—" : robot.diskFree, warn: false)
                     Divider().frame(height: 26)
-                    metric("负载", robot.robotLoad.isEmpty ? "—" : robot.robotLoad, warn: false)
+                    // 【2026-12-11】以前把「负载 3.24（1 分钟）/ 4.22（5 分钟）· 4 核 · 可用内存…」
+                    // 整句塞进 1/3 屏宽的格子，lineLimit(1) 直接裁掉半句。
+                    // 现在只放一个百分比，细节移到「机器人服务」二级页。
+                    metric("CPU 负载",
+                           robot.robotLoad.isEmpty ? "—" : robot.robotLoad,
+                           warn: robot.robotCpuPercent >= 80)
                 }
                 HStack(spacing: 10) {
                     Button {

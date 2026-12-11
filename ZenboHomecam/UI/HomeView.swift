@@ -63,7 +63,6 @@ struct HomeView: View {
             videoCallCard
                 .padding(.top, 12)
             Spacer(minLength: 10)
-            hint
         }
         .padding(.horizontal, 20)
         .padding(.bottom, 12)
@@ -194,15 +193,6 @@ struct HomeView: View {
         .buttonStyle(.plain)
         .disabled(!model.canCall)
         .opacity(model.canCall ? 1 : 0.5)
-    }
-
-    private var hint: some View {
-        HStack(spacing: 5) {
-            Image(systemName: "info.circle")
-            Text("看家会占住相机，同一时间别开 8765 网页端。")
-        }
-        .font(.system(size: 12.5))
-        .foregroundStyle(.secondary)
     }
 
     private func errorBanner(_ text: String) -> some View {

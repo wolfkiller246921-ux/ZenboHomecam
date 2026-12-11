@@ -42,13 +42,17 @@ struct RobotServiceSettingsView: View {
                 LabeledContent("电量", value: "\(robot.battery)%")
                 LabeledContent("充电", value: robot.charging ? "正在充电" : "未充电")
                 LabeledContent("剩余空间", value: robot.diskFree.isEmpty ? "未知" : robot.diskFree)
-                HStack(alignment: .top) {
-                    Text("负载")
-                    Spacer()
-                    Text(robot.robotLoad.isEmpty ? "未知" : robot.robotLoad)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.trailing)
+                LabeledContent("CPU 负载",
+                               value: robot.robotLoad.isEmpty ? "未知" : robot.robotLoad)
+                if !robot.robotLoadDetail.isEmpty {
+                    HStack(alignment: .top) {
+                        Text("硬件")
+                        Spacer()
+                        Text(robot.robotLoadDetail)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.trailing)
+                    }
                 }
                 Button("刷新状态") {
                     Task { await robot.refreshRobot() }

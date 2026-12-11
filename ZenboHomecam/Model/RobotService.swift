@@ -38,7 +38,10 @@ final class RobotService: ObservableObject {
     @Published var playOnRobot = true
     @Published var searched = false
     /// auto = 本机 → 曲库 → 网易；也可以强制 local / nas / netease。
-    @Published var musicSource = "auto"
+    /// 【2026-12-11】默认「本机」：NAS 曲库和网易云都要经电脑中转跨网，
+    /// 一次 3~20 秒，开机即搜会把首屏拖住。默认列本机（秒回），
+    /// 搜索或切音源时再去问 NAS / 网易云。
+    @Published var musicSource = "local"
 
     /// Robot media volume, 0...volumeMax. One slider drives the robot's own
     /// STREAM_MUSIC level, and the video player is kept at the same percentage.
@@ -69,6 +72,10 @@ final class RobotService: ObservableObject {
     @Published var diskFree = ""
     @Published var nasBase = ""
     @Published var robotLoad = ""
+    /// 真实 CPU 使用率（0~100），-1 表示老版 APK 拿不到。
+    @Published var robotCpuPercent = -1
+    /// 负载卡的副行：核数 / 内存（短格式，放得进 1/3 屏宽的格子）。
+    @Published var robotLoadDetail = ""
     @Published var newPassword = ""
     @Published var lastError = ""
     /// True while the call screen is up: the robot suppresses its wake word and
@@ -305,10 +312,21 @@ final class RobotService: ObservableObject {
         let load5 = (info["load5"] as? NSNumber)?.doubleValue ?? 0
         let cores = (info["cores"] as? NSNumber)?.intValue ?? 4
         let availKb = (info["memAvailKb"] as? NSNumber)?.intValue ?? 0
-        robotLoad = String(
-            format: "负载 %.2f（1 分钟）/ %.2f（5 分钟）· %d 核 · 可用内存 %d MB",
-            load1, load5, cores, availKb / 1024
-        )
+        // 【2026-12-11】真实 CPU 使用率。load/cores 只是近似（还混了 IO 等待），
+        // 用户要的是百分比，所以机器人侧改成读 /proc/stat 求差。旧版没有这个字段，返回 -1。
+        robotCpuPercent = (info["cpuPercent"] as? NSNumber)?.intValue ?? -1
+        if robotCpuPercent >= 0 {
+            robotLoad = "\(robotCpuPercent)%"
+            robotLoadDetail = "\(cores) 核 · 可用内存 \(availKb / 1024) MB"
+        } else {
+            // 老版 APK 没有 cpuPercent，退回 load 近似值
+            let approx = cores > 0 ? Int((load1 / Double(cores) * 100).rounded()) : 0
+            robotLoad = "\(min(approx, 100))%"
+            robotLoadDetail = String(
+                format: "%.2f / %.2f · %d 核 · 可用内存 %d MB",
+                load1, load5, cores, availKb / 1024
+            )
+        }
     }
 
     // MARK: - Music

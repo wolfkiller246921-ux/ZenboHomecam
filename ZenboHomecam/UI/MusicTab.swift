@@ -4,10 +4,10 @@ struct MusicTab: View {
     @EnvironmentObject private var robot: RobotService
 
     private let sources: [(String, String)] = [
-        ("auto", "自动"),
         ("local", "本机"),
-        ("nas", "NAS"),
-        ("netease", "网络"),
+        ("nas", "NAS 曲库"),
+        ("netease", "网易云"),
+        ("auto", "自动"),
     ]
 
     private let shortcuts = ["儿歌", "热歌", "经典", "轻音乐", "英文", "钢琴"]
