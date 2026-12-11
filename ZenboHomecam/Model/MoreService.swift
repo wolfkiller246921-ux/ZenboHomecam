@@ -419,21 +419,10 @@ final class MoreService: ObservableObject {
                 form: form
             )
             parentMessage = Self.describe(category, childMinutes, lockMinutes)
-            // 【2026-12-10】解除后机器人一声不吭，用户不知道到底成没成
-            //（开启时官方会播 TTS，解除不会）。补一句自己的确认。
-            //
-            // 为什么延迟 2.5 秒：解除那一刻机器人还停在锁定态（屏幕只显示倒计时、
-            // 唤醒词是关的），立刻让它说话会被它自己压掉 —— 18:16 实测就是"发了但没声"。
-            // 等它把锁放掉再开口。
-            if category == ParentalControl.finish {
-                Task { [weak self] in
-                    try? await Task.sleep(nanoseconds: 2_500_000_000)
-                    guard let self else { return }
-                    let said = await self.runSkill("say", text: "好，已经解除家长监护了。")
-                    // 把结果也写到界面上，万一还是没声，至少能看到卡在哪一步。
-                    self.parentMessage += " · " + said
-                }
-            }
+            // 【2026-12-11 17:25 方案 4B】解除后不再让它开口。
+            // 原做法是延迟 2.5 秒调 /skill say 播"已经解除家长监护了"，但官方解除时自己
+            // 也会出声，两段 TTS 撞在一起 —— 用户实测"刚说一个好字就被掐断"。
+            // 现在只用界面文案告知结果，机器人保持安静。
         } catch {
             parentMessage = "发不出去：\(error.localizedDescription)"
         }
@@ -447,7 +436,7 @@ final class MoreService: ObservableObject {
         case ParentalControl.start:
             return "已立即锁定 \(lock) 分钟"
         case ParentalControl.finish:
-            return "已发送解除"
+            return "已解除家长监护"
         default:
             return "已发送"
         }
@@ -581,6 +570,33 @@ final class MoreService: ObservableObject {
             return "没成功：\(error.localizedDescription)"
         }
     }
+
+    // MARK: 首页 · 收场
+
+    /// 【2026-12-11 17:30】首页「收场」：把还在进行的事情一次性收干净。
+    /// 先停音乐（`/mstop`），再回官方桌面（`/home` 会强制回 RobotModeActivity、
+    /// 清掉应用保护窗与表情让位）。两步都失败才算失败，任一步成功都算收场了。
+    @discardableResult
+    func settle() async -> String {
+        guard let api else { return "还没连上机器人 8765" }
+        var stoppedMusic = false
+        if let r = try? await api.get("/mstop"), (r["ok"] as? Bool) != false {
+            stoppedMusic = true
+        }
+        do {
+            let r = try await api.get("/home")
+            let msg = r["msg"] as? String ?? "好，回来了。"
+            lastSkillSay = msg
+            return stoppedMusic ? msg : "\(msg)（音乐可能还在响）"
+        } catch {
+            return stoppedMusic ? "音乐已停，但回表情没成功：\(error.localizedDescription)"
+                                : "没成功：\(error.localizedDescription)"
+        }
+    }
+
+    // 设备电源（重启/关机）不做：
+    // 机器人的 root 通道 setprop debug.rootcmd 只有 shell 能触发，普通 app uid 被拒（实测 rc=1），
+    // 官方推送指令表里也没有 poweroff/reboot。与其放两个点了没用的按钮，不如不做。
 
     // MARK: 底层请求（假云端 443，自签证书）
 

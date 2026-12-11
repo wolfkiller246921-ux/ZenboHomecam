@@ -25,7 +25,9 @@ final class RobotService: ObservableObject {
     @Published var robotNowMs: Double = 0
 
     // Music
-    @Published var query = "儿歌"
+    // 【2026-12-11 17:20】默认留空：空关键词搜 local 会返回本机全部曲目，
+    // 进页面直接能看到列表；填 "儿歌" 会把本地 11 首过滤成 0 条。
+    @Published var query = ""
     @Published var songs: [Song] = []
     @Published var loadingSongs = false
     @Published var nowTitle = ""

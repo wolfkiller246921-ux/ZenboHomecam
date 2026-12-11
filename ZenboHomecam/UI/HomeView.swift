@@ -11,9 +11,11 @@ import SwiftUI
 struct HomeView: View {
     @EnvironmentObject private var model: HomecamModel
     @EnvironmentObject private var robot: RobotService
+    @EnvironmentObject private var more: MoreService
     @Environment(\.scenePhase) private var scenePhase
 
     @State private var showDetail = false
+    @State private var settleNote = ""
 
     var body: some View {
         NavigationStack {
@@ -48,6 +50,12 @@ struct HomeView: View {
         .sheet(isPresented: $showDetail) {
             ConnectionDetailView()
         }
+        // 【2026-12-11 18:05】首页「收场」要走 8765，而 MoreService 的 api 是在「更多」页
+        // .task 里才挂上的 —— 用户如果没进过更多页，收场会回"还没连上机器人"。
+        // 这里在首页也挂一次（重复挂是幂等的）。
+        .task {
+            await more.attach(host: robot.host, port: robot.port, password: robot.password)
+        }
     }
 
     private var idleContent: some View {
@@ -61,6 +69,8 @@ struct HomeView: View {
             homeCameraCard
                 .padding(.top, 18)
             videoCallCard
+                .padding(.top, 12)
+            settleButton
                 .padding(.top, 12)
             Spacer(minLength: 10)
         }
@@ -193,6 +203,45 @@ struct HomeView: View {
         .buttonStyle(.plain)
         .disabled(!model.canCall)
         .opacity(model.canCall ? 1 : 0.5)
+    }
+
+    // MARK: 收场
+
+    /// 把还在进行的事情一次收干净：停音乐 + 回官方大眼睛。
+    /// 不做二次确认 —— 它不改设置、不关机，误触的后果只是回桌面。
+    private var settleButton: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Button {
+                Task {
+                    settleNote = "正在收场…"
+                    settleNote = await more.settle()
+                }
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "house")
+                    Text("收场")
+                    Spacer(minLength: 0)
+                    Text("停音乐 · 回表情")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.vertical, 11)
+                .padding(.horizontal, 14)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .background(
+                RoundedRectangle(cornerRadius: 12)
+                    .strokeBorder(Color.secondary.opacity(0.3), lineWidth: 1)
+            )
+
+            if !settleNote.isEmpty {
+                Text(settleNote)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
     }
 
     private func errorBanner(_ text: String) -> some View {

@@ -240,7 +240,16 @@ struct ParentalView: View {
                 Label("锁定机器人", systemImage: "lock.fill")
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .disabled(more.parentBusy || endpoint == nil)
+            // 【2026-12-11 17:22】儿童时间进行中时置灰。
+            // 官方 GcmEventService:481-508 规定：监护有效期内收到 START(mode2) 只会重传状态、
+            // 不改 mode，所以这个按钮在儿童阶段点了也没反应，容易让人以为坏了。
+            .disabled(more.parentBusy || endpoint == nil || more.parentMode == 1)
+
+            if more.parentMode == 1 {
+                Text("儿童时间进行中，无法直接锁定——时间到会自动转成锁定 \(lockMinutes) 分钟。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
 
             Button(role: .destructive) {
                 confirmingFinish = true

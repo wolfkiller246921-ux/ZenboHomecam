@@ -595,8 +595,15 @@ final class EngineIO3Client: NSObject {
                 let current = self.mode
                 self.stateLock.unlock()
                 if current == .dead || current == .idle { return }
+                // 【2026-12-11 16:20】主动发 ping，治 62 秒周期性断线。
+                // 服务器是 socket.io v4（engine.io v4：客户端发 ping、服务器回 pong），
+                // 而本客户端按 EIO=3 语义只会等服务器发 ping ⇒ 双方都不发，
+                // 25 秒 pingInterval × 2.45 tick ≈ 62 秒后连接被判死重连。
+                // 这里每半个 pingInterval 主动发一次 "2"，服务器回 "3"，
+                // 同时也会刷新 lastServerPacketAt，让下面的判死阈值可以放宽。
+                self.sendEngine("2")
                 let gap = Date().timeIntervalSince(self.lastServerPacketAt)
-                let limit = Double(self.pingIntervalMs) * 2.2 / 1000.0
+                let limit = Double(self.pingIntervalMs) * 3.0 / 1000.0
                 if gap > limit {
                     self.onLog?("心跳超时：\(Int(gap)) 秒没收到服务器包，判定断开")
                     self.handleDead("心跳超时")
