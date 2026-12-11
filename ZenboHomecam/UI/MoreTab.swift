@@ -57,6 +57,17 @@ struct MoreTab: View {
                             "看地图、关键帧进度、与上一点的距离"
                         )
                     }
+                    // 【2026-12-11 21:30】官方建图（走机器人 9256，不走假云端）。
+                    NavigationLink {
+                        SlamView()
+                    } label: {
+                        entry(
+                            "square.dashed.inset.filled",
+                            .indigo,
+                            "开始建图",
+                            "遥控机器人扫房间，地图由机器人实时推过来"
+                        )
+                    }
                 } footer: {
                     Text("相册和家长监护走假云端，技能和地图走机器人的 8765 服务。这些都不影响看家。")
                 }

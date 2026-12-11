@@ -1,0 +1,641 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Zenbo Homecam · UI 改版预览 v1</title>
+<style>
+  :root{
+    --bg:#EDEDF2;
+    --card:#FFFFFF;
+    --text:#111114;
+    --text2:#6E6E73;
+    --text3:#9A9AA0;
+    --brand:#005ADF;
+    --brand-deep:#0047B3;
+    --brand-soft:#E8F0FF;
+    --accent:#00A5F8;
+    --danger:#D9302C;
+    --ok:#2E9E4F;
+    --warn:#B36B00;
+    --sep:#E4E4E9;
+  }
+  *{box-sizing:border-box;-webkit-font-smoothing:antialiased;}
+  body{
+    margin:0;padding:56px 40px 96px;
+    background:
+      radial-gradient(1200px 600px at 12% -10%, #FFFFFF 0%, transparent 60%),
+      radial-gradient(900px 500px at 92% 0%, #E6EEFB 0%, transparent 55%),
+      #F7F7FA;
+    font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC","Helvetica Neue",sans-serif;
+    color:var(--text);
+  }
+  .page-head{max-width:1040px;margin:0 auto 44px;}
+  .kicker{font-size:12px;letter-spacing:.16em;text-transform:uppercase;color:var(--brand);font-weight:700;margin-bottom:14px;}
+  h1{font-size:34px;line-height:1.24;font-weight:700;letter-spacing:-.01em;margin:0 0 14px;}
+  .lede{font-size:15.5px;line-height:1.7;color:var(--text2);max-width:760px;margin:0;}
+  .lede b{color:var(--text);font-weight:600;}
+  .legend{display:flex;flex-wrap:wrap;gap:10px;margin-top:26px;}
+  .chip{display:inline-flex;align-items:center;gap:8px;font-size:12.5px;color:var(--text2);
+    background:#fff;border:1px solid var(--sep);border-radius:999px;padding:7px 14px;}
+  .swatch{width:11px;height:11px;border-radius:3px;}
+
+  .grid{max-width:1040px;margin:0 auto;display:grid;grid-template-columns:repeat(3,305px);gap:56px 44px;justify-content:center;}
+  figure{margin:0;}
+  figcaption{margin-top:18px;font-size:13px;line-height:1.62;color:var(--text2);}
+  figcaption b{display:block;font-size:14.5px;color:var(--text);font-weight:600;margin-bottom:5px;}
+
+  .slot{width:305px;height:659px;position:relative;}
+  .phone{
+    width:390px;height:844px;border-radius:56px;background:#0A0A0C;padding:11px;
+    transform:scale(.78);transform-origin:top left;
+    box-shadow:0 26px 60px -22px rgba(16,24,40,.42), 0 2px 6px rgba(16,24,40,.14);
+  }
+  .screen{
+    width:100%;height:100%;border-radius:45px;overflow:hidden;background:var(--bg);
+    position:relative;display:flex;flex-direction:column;
+    font-size:17px;
+  }
+  .screen.dark{background:#000;color:#fff;}
+
+  /* status bar */
+  .sb{height:52px;flex:0 0 52px;display:flex;align-items:flex-end;justify-content:space-between;
+    padding:0 30px 7px;font-size:14px;font-weight:600;letter-spacing:.02em;}
+  .sb .icons{display:flex;align-items:center;gap:5px;}
+  .sb svg{display:block;}
+  .dark .sb{color:#fff;}
+
+  /* nav bar */
+  .nav{flex:0 0 auto;display:flex;align-items:center;gap:10px;padding:2px 16px 10px;}
+  .nav .back{font-size:22px;color:var(--brand);line-height:1;margin-right:2px;}
+  .nav .title{font-size:17px;font-weight:600;}
+  .nav .right{margin-left:auto;font-size:16px;color:var(--brand);}
+  .nav-large{flex:0 0 auto;padding:4px 20px 12px;}
+  .nav-large h2{margin:0;font-size:34px;font-weight:700;letter-spacing:-.02em;}
+
+  .body{flex:1 1 auto;overflow:hidden;padding:0 16px 10px;}
+
+  /* home */
+  .home-head{display:flex;align-items:flex-start;justify-content:space-between;padding:6px 4px 22px;}
+  .hh-t{font-size:30px;font-weight:700;letter-spacing:-.02em;line-height:1.1;}
+  .hh-s{font-size:13.5px;color:var(--text2);margin-top:7px;display:flex;align-items:center;gap:6px;}
+  .hh-right{display:flex;align-items:center;gap:6px;font-size:13px;color:var(--text2);padding-top:6px;}
+  .dot{width:8px;height:8px;border-radius:50%;display:inline-block;}
+  .dot.ok{background:var(--ok);box-shadow:0 0 0 3px rgba(46,158,79,.16);}
+  .dot.off{background:var(--text3);}
+  .dot.warn{background:var(--warn);box-shadow:0 0 0 3px rgba(179,107,0,.16);}
+
+  .entry{
+    display:flex;align-items:center;width:100%;text-align:left;
+    border:none;font-family:inherit;cursor:default;
+    border-radius:20px;padding:0 20px;margin-bottom:14px;
+  }
+  .entry-main{
+    height:136px;
+    background:linear-gradient(146deg,#005ADF 0%,#0B62E4 46%,#0A7BE0 100%);
+    color:#fff;
+    box-shadow:0 14px 30px -14px rgba(0,90,223,.6);
+    flex-direction:column;align-items:flex-start;justify-content:center;gap:2px;
+  }
+  .entry-main .row{display:flex;align-items:center;gap:12px;}
+  .entry-main .t{font-size:22px;font-weight:700;letter-spacing:-.01em;}
+  .entry-main .d{font-size:13.5px;color:rgba(255,255,255,.82);margin-top:8px;}
+  .entry-main .go{
+    position:absolute;right:20px;bottom:20px;
+    display:flex;align-items:center;gap:6px;
+    background:rgba(255,255,255,.18);border:1px solid rgba(255,255,255,.28);
+    border-radius:999px;padding:8px 16px;font-size:14px;font-weight:600;
+  }
+  .entry-main{position:relative;}
+
+  .entry-sub{
+    height:92px;background:#fff;border:1.5px solid rgba(0,90,223,.22);
+    color:var(--brand);gap:14px;
+  }
+  .entry-sub .t{font-size:17.5px;font-weight:600;color:var(--text);}
+  .entry-sub .d{font-size:13px;color:var(--text2);margin-top:4px;}
+  .entry-sub .chev{margin-left:auto;color:var(--brand);font-size:20px;}
+
+  .ico-wrap{
+    width:44px;height:44px;border-radius:14px;display:flex;align-items:center;justify-content:center;flex:0 0 44px;
+  }
+  .entry-main .ico-wrap{background:rgba(255,255,255,.16);}
+  .entry-sub .ico-wrap{background:var(--brand-soft);}
+
+  .tip{display:flex;gap:8px;align-items:flex-start;font-size:12.5px;line-height:1.55;color:var(--text3);padding:6px 4px 0;}
+  .tip svg{flex:0 0 auto;margin-top:2px;}
+
+  /* alert row */
+  .alert{
+    display:flex;gap:10px;align-items:flex-start;
+    background:#FFF4E6;border:1px solid #F5D0A0;border-radius:14px;
+    padding:11px 14px;margin:0 0 14px;font-size:13px;line-height:1.5;color:#8A5200;
+  }
+
+  /* settings */
+  .group{margin-bottom:22px;}
+  .group-label{font-size:12.5px;font-weight:600;letter-spacing:.04em;color:var(--text2);
+    text-transform:none;padding:0 16px 7px;}
+  .list{background:#fff;border-radius:16px;overflow:hidden;}
+  .row{display:flex;align-items:center;gap:12px;padding:14px 16px;min-height:52px;position:relative;}
+  .row + .row::before{content:"";position:absolute;left:16px;right:0;top:0;height:1px;background:var(--sep);}
+  .row .ri{width:30px;height:30px;border-radius:9px;display:flex;align-items:center;justify-content:center;
+    background:var(--brand-soft);color:var(--brand);flex:0 0 30px;}
+  .row .rt{font-size:16.5px;}
+  .row .rd{font-size:12.5px;color:var(--text2);margin-top:2px;}
+  .row .rv{margin-left:auto;font-size:14.5px;color:var(--text2);}
+  .row .chev{color:#C1C1C7;font-size:18px;margin-left:auto;}
+  .row .rv + .chev{margin-left:8px;}
+  .row.danger .rt{color:var(--danger);}
+
+  /* status card */
+  .statcard{background:#fff;border-radius:18px;padding:18px;margin-bottom:22px;}
+  .sc-top{display:flex;align-items:center;gap:12px;}
+  .sc-name{font-size:19px;font-weight:700;letter-spacing:-.01em;}
+  .sc-sub{font-size:13px;color:var(--text2);margin-top:3px;}
+  .sc-metrics{display:flex;gap:0;margin-top:16px;padding-top:14px;border-top:1px solid var(--sep);}
+  .metric{flex:1;}
+  .metric + .metric{padding-left:16px;border-left:1px solid var(--sep);}
+  .m-v{font-size:17px;font-weight:600;font-variant-numeric:tabular-nums;}
+  .m-l{font-size:11.5px;color:var(--text2);margin-top:3px;}
+  .sc-actions{display:flex;gap:10px;margin-top:16px;}
+  .btn{flex:1;height:44px;border-radius:12px;border:none;font-family:inherit;font-size:15px;font-weight:600;
+    display:flex;align-items:center;justify-content:center;gap:6px;cursor:default;}
+  .btn-primary{background:var(--brand);color:#fff;}
+  .btn-ghost{background:#F1F1F5;color:var(--text);}
+  .btn-line{background:#fff;border:1.5px solid rgba(0,90,223,.24);color:var(--brand);}
+
+  /* detail page rows */
+  .kv{display:flex;justify-content:space-between;gap:14px;padding:13px 16px;min-height:48px;align-items:flex-start;position:relative;}
+  .kv + .kv::before{content:"";position:absolute;left:16px;right:0;top:0;height:1px;background:var(--sep);}
+  .kv .k{font-size:15.5px;flex:0 0 auto;}
+  .kv .v{font-size:14px;color:var(--text2);text-align:right;font-variant-numeric:tabular-nums;
+    font-family:ui-monospace,"SF Mono",Menlo,monospace;word-break:break-all;line-height:1.45;}
+  .kv .v.plain{font-family:inherit;font-size:13.5px;line-height:1.55;}
+
+  .footer-note{font-size:12.5px;color:var(--text3);line-height:1.6;padding:8px 16px 0;}
+
+  /* strategy option */
+  .opt{display:flex;gap:12px;padding:15px 16px;position:relative;align-items:flex-start;}
+  .opt + .opt::before{content:"";position:absolute;left:16px;right:0;top:0;height:1px;background:var(--sep);}
+  .opt .mark{width:22px;height:22px;border-radius:50%;border:1.5px solid #C7C7CC;flex:0 0 22px;margin-top:1px;}
+  .opt.on .mark{background:var(--brand);border-color:var(--brand);position:relative;}
+  .opt.on .mark::after{content:"";position:absolute;left:7px;top:4px;width:6px;height:10px;
+    border:solid #fff;border-width:0 2px 2px 0;transform:rotate(42deg);}
+  .opt .ot{font-size:16px;font-weight:600;}
+  .opt .od{font-size:12.5px;color:var(--text2);margin-top:5px;line-height:1.55;}
+  .opt.on .ot{color:var(--brand);}
+
+  /* toggle */
+  .sw{width:51px;height:31px;border-radius:999px;background:#E4E4E9;position:relative;flex:0 0 51px;margin-left:auto;}
+  .sw::after{content:"";position:absolute;top:2px;left:2px;width:27px;height:27px;border-radius:50%;
+    background:#fff;box-shadow:0 2px 5px rgba(0,0,0,.18);}
+  .sw.on{background:var(--ok);}
+  .sw.on::after{left:22px;}
+
+  /* video call dark */
+  .remote{
+    position:absolute;inset:0;
+    background:
+      radial-gradient(120% 90% at 50% 12%, #3A3F49 0%, #22262E 45%, #14171C 100%);
+    display:flex;align-items:center;justify-content:center;
+  }
+  .remote .hint{font-size:12.5px;color:rgba(255,255,255,.34);letter-spacing:.06em;}
+  .vc-top{position:relative;z-index:3;display:flex;align-items:flex-start;gap:10px;padding:4px 20px 0;}
+  .vc-top .nm{font-size:17px;font-weight:600;}
+  .vc-top .tm{font-size:13px;color:rgba(255,255,255,.7);font-variant-numeric:tabular-nums;margin-top:3px;}
+  .vc-top .batt{margin-left:auto;font-size:13px;color:rgba(255,255,255,.75);
+    background:rgba(255,255,255,.12);border-radius:999px;padding:5px 11px;font-variant-numeric:tabular-nums;}
+
+  .pip{
+    position:absolute;right:18px;bottom:190px;width:96px;height:130px;border-radius:14px;
+    background:linear-gradient(160deg,#4A5160,#2A2E38);
+    border:1.5px solid rgba(255,255,255,.22);
+    box-shadow:0 10px 24px rgba(0,0,0,.42);
+    display:flex;align-items:center;justify-content:center;
+    font-size:11px;color:rgba(255,255,255,.5);z-index:3;
+  }
+
+  .vc-bottom{position:absolute;left:0;right:0;bottom:0;z-index:4;padding:0 20px 30px;
+    background:linear-gradient(to top, rgba(0,0,0,.82), rgba(0,0,0,.35) 55%, transparent);}
+  .vc-row{display:flex;justify-content:center;gap:30px;margin-bottom:20px;}
+  .vc-btn{display:flex;flex-direction:column;align-items:center;gap:8px;}
+  .vc-circle{width:62px;height:62px;border-radius:50%;display:flex;align-items:center;justify-content:center;
+    background:rgba(255,255,255,.16);backdrop-filter:blur(6px);}
+  .vc-circle.blue{background:var(--accent);}
+  .vc-circle.red{background:#E0322E;}
+  .vc-label{font-size:12px;color:rgba(255,255,255,.82);}
+  .vc-small{display:flex;justify-content:center;gap:8px;}
+  .vc-mini{display:flex;align-items:center;gap:6px;font-size:12.5px;color:rgba(255,255,255,.8);
+    background:rgba(255,255,255,.12);border-radius:999px;padding:8px 14px;}
+
+  /* dialing */
+  .dialing{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;
+    background:radial-gradient(120% 80% at 50% 18%, #1B2018 0%, #0D0F0C 60%, #000 100%);}
+  .avatar{width:132px;height:132px;border-radius:50%;margin-top:130px;
+    background:linear-gradient(150deg,rgba(0,90,223,.55),rgba(0,165,248,.35));
+    border:1.5px solid rgba(255,255,255,.18);
+    display:flex;align-items:center;justify-content:center;
+    box-shadow:0 0 0 10px rgba(255,255,255,.04);}
+  .d-name{font-size:24px;font-weight:600;margin-top:26px;letter-spacing:-.01em;}
+  .d-state{font-size:15px;color:rgba(255,255,255,.72);margin-top:8px;}
+  .d-timer{font-size:14px;color:rgba(255,255,255,.5);margin-top:10px;font-variant-numeric:tabular-nums;}
+  .d-hint{position:absolute;left:40px;right:40px;bottom:210px;text-align:center;
+    font-size:12.5px;line-height:1.65;color:rgba(255,255,255,.42);}
+  .d-bottom{position:absolute;left:0;right:0;bottom:56px;display:flex;flex-direction:column;align-items:center;gap:10px;}
+  .d-circle{width:68px;height:68px;border-radius:50%;background:#E0322E;display:flex;align-items:center;justify-content:center;}
+  .d-cap{font-size:12.5px;color:rgba(255,255,255,.6);}
+
+  /* log */
+  .logbox{background:#141418;border-radius:14px;padding:12px 14px;font-family:ui-monospace,"SF Mono",Menlo,monospace;
+    font-size:10.5px;line-height:1.7;color:#B8BDC7;overflow:hidden;height:150px;}
+  .logbox .g{color:#6FCF97;}
+  .logbox .o{color:#F2C94C;}
+  .logbox .r{color:#EB5757;}
+</style>
+</head>
+<body>
+
+<div class="page-head">
+  <div class="kicker">Zenbo Homecam · iOS · 0.6.0 设计稿</div>
+  <h1>UI 改版方案预览</h1>
+  <p class="lede">
+    六个界面，同一套规则：<b>一屏只有一个主任务</b>。主页只回答「我现在能不能看家」和「点哪个」；
+    设置首屏只做导航，真东西都退到二级页；通话界面按官方原厂的形态收成三个键。
+    颜色从现在的五支蓝加橙收敛成<b>一支品牌蓝</b>，红色只留给挂断和危险操作。
+  </p>
+  <div class="legend">
+    <span class="chip"><i class="swatch" style="background:#005ADF"></i>品牌蓝 #005ADF · 主操作</span>
+    <span class="chip"><i class="swatch" style="background:#00A5F8"></i>亮蓝 #00A5F8 · 高亮/激活</span>
+    <span class="chip"><i class="swatch" style="background:#D9302C"></i>危险 #D9302C · 挂断</span>
+    <span class="chip"><i class="swatch" style="background:#2E9E4F"></i>在线 #2E9E4F</span>
+    <span class="chip"><i class="swatch" style="background:#B36B00"></i>提醒 #B36B00</span>
+  </div>
+</div>
+
+<main class="grid">
+
+  <!-- ============ 1 首页 ============ -->
+  <figure>
+    <div class="slot"><div class="phone"><div class="screen">
+      <div class="sb">
+        <span>9:41</span>
+        <span class="icons">
+          <svg width="17" height="11" viewBox="0 0 17 11" fill="currentColor"><rect x="0" y="7" width="3" height="4" rx="1"/><rect x="4.5" y="5" width="3" height="6" rx="1"/><rect x="9" y="2.5" width="3" height="8.5" rx="1"/><rect x="13.5" y="0" width="3" height="11" rx="1"/></svg>
+          <svg width="16" height="12" viewBox="0 0 16 12" fill="currentColor"><path d="M8 9.2a1.6 1.6 0 100 3.2 1.6 1.6 0 000-3.2z"/><path d="M8 5.4c1.6 0 3.1.6 4.2 1.7l-1.3 1.3A4.1 4.1 0 008 7.3c-1.1 0-2.1.4-2.9 1.1L3.8 7.1A5.9 5.9 0 018 5.4z"/><path d="M8 1.6c2.6 0 5 .9 6.8 2.5l-1.3 1.3A8.4 8.4 0 008 3.5c-2.1 0-4.1.7-5.5 1.9L1.2 4.1A10.4 10.4 0 018 1.6z"/></svg>
+          <svg width="25" height="12" viewBox="0 0 25 12" fill="none"><rect x=".6" y=".6" width="20" height="10.8" rx="3.2" stroke="currentColor" stroke-opacity=".38"/><rect x="2.2" y="2.2" width="15" height="7.6" rx="1.9" fill="currentColor"/><path d="M22.4 4v4c.9-.3 1.4-1.1 1.4-2s-.5-1.7-1.4-2z" fill="currentColor" fill-opacity=".45"/></svg>
+        </span>
+      </div>
+
+      <div class="body">
+        <div class="home-head">
+          <div>
+            <div class="hh-t">Zenbo</div>
+            <div class="hh-s"><span class="dot ok"></span>客厅 · 78% · 充电中</div>
+          </div>
+          <div class="hh-right">详情<span style="color:#C1C1C7;font-size:17px">›</span></div>
+        </div>
+
+        <button class="entry entry-main">
+          <div class="row">
+            <div class="ico-wrap">
+              <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 10.2 12 3.6l8.5 6.6"/><path d="M5.6 11.6v7.3a1 1 0 0 0 1 1h10.8a1 1 0 0 0 1-1v-7.3"/><path d="M9.8 19.9v-4.3h4.4v4.3"/></svg>
+            </div>
+            <div class="t">看家</div>
+          </div>
+          <div class="d">看画面 · 转头 · 让它走过去</div>
+          <div class="go">开始
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="m9 5 7 7-7 7"/></svg>
+          </div>
+        </button>
+
+        <button class="entry entry-sub">
+          <div class="ico-wrap">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#005ADF" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="2.6" y="6.2" width="13" height="11.6" rx="3"/><path d="m15.6 11.2 5.2-3v7.6l-5.2-3z"/></svg>
+          </div>
+          <div>
+            <div class="t">视频电话</div>
+            <div class="d">双向画面 · 机器人要接听</div>
+          </div>
+          <div class="chev">›</div>
+        </button>
+
+        <div class="tip">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#9A9AA0" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 11v5.5M12 7.8v.2"/></svg>
+          <span>看家会占住相机，同一时间别开 8765 网页端。</span>
+        </div>
+      </div>
+    </div></div></div>
+    <figcaption>
+      <b>① 首页</b>
+      状态、房间、电量合成一行，点它进「连接详情」。看家是实心大卡（每天 90% 的动作），视频电话是描边次卡——靠<b>形态</b>分主次，不靠两种颜色打架。机器人 ID 输入框、CUSID、常驻日志全部退到二级页。
+    </figcaption>
+  </figure>
+
+  <!-- ============ 2 连接详情 ============ -->
+  <figure>
+    <div class="slot"><div class="phone"><div class="screen">
+      <div class="sb">
+        <span>9:41</span>
+        <span class="icons">
+          <svg width="17" height="11" viewBox="0 0 17 11" fill="currentColor"><rect x="0" y="7" width="3" height="4" rx="1"/><rect x="4.5" y="5" width="3" height="6" rx="1"/><rect x="9" y="2.5" width="3" height="8.5" rx="1"/><rect x="13.5" y="0" width="3" height="11" rx="1"/></svg>
+          <svg width="25" height="12" viewBox="0 0 25 12" fill="none"><rect x=".6" y=".6" width="20" height="10.8" rx="3.2" stroke="currentColor" stroke-opacity=".38"/><rect x="2.2" y="2.2" width="15" height="7.6" rx="1.9" fill="currentColor"/></svg>
+        </span>
+      </div>
+
+      <div class="nav">
+        <span class="back">‹</span>
+        <span class="title">连接详情</span>
+        <span class="right">完成</span>
+      </div>
+
+      <div class="body">
+        <div class="statcard" style="margin-bottom:22px">
+          <div class="sc-top">
+            <span class="dot ok" style="width:11px;height:11px"></span>
+            <div>
+              <div class="sc-name">已连接</div>
+              <div class="sc-sub">假云端 · 信令正常，可以发起呼叫</div>
+            </div>
+          </div>
+          <div class="sc-actions">
+            <button class="btn btn-ghost">重新连接</button>
+            <button class="btn btn-ghost" style="color:#D9302C">断开</button>
+          </div>
+        </div>
+
+        <div class="group">
+          <div class="group-label">链路</div>
+          <div class="list">
+            <div class="kv"><span class="k">主机</span><span class="v">192.168.1.240:443</span></div>
+            <div class="kv"><span class="k">CUSID</span><span class="v">LOCAL-CUSID-0001</span></div>
+            <div class="kv"><span class="k">机器人</span><span class="v">Zenbo · 客厅</span></div>
+            <div class="kv"><span class="k">状态</span><span class="v plain">已登录假云端，等待呼叫。上次失败：机器人未响应 hangup。</span></div>
+          </div>
+          <div class="footer-note">主机和 CUSID 长按可复制，排查时直接粘给别人。</div>
+        </div>
+
+        <div class="group">
+          <div class="group-label">日志</div>
+          <div class="logbox">
+            <div><span class="g">12:04:11</span> 登录假云端成功</div>
+            <div><span class="g">12:04:11</span> EIO3 编解码自检通过</div>
+            <div><span class="o">12:05:03</span> call home_camera 已发出</div>
+            <div><span class="g">12:05:04</span> receive_call_ready</div>
+            <div><span class="g">12:05:05</span> ICE connected · VP8 24fps</div>
+            <div><span class="r">12:06:40</span> hangup 未带 target</div>
+          </div>
+        </div>
+      </div>
+    </div></div></div>
+    <figcaption>
+      <b>② 连接详情（新页）</b>
+      从首页那一行状态条点进来。原来摊在首页的 URL、CUSID、状态说明、失败原因、日志，全部收在这里，还日志一个完整高度。首页只留「在线 / 不在线」。
+    </figcaption>
+  </figure>
+
+  <!-- ============ 3 设置首屏 ============ -->
+  <figure>
+    <div class="slot"><div class="phone"><div class="screen">
+      <div class="sb">
+        <span>9:41</span>
+        <span class="icons">
+          <svg width="17" height="11" viewBox="0 0 17 11" fill="currentColor"><rect x="0" y="7" width="3" height="4" rx="1"/><rect x="4.5" y="5" width="3" height="6" rx="1"/><rect x="9" y="2.5" width="3" height="8.5" rx="1"/><rect x="13.5" y="0" width="3" height="11" rx="1"/></svg>
+          <svg width="25" height="12" viewBox="0 0 25 12" fill="none"><rect x=".6" y=".6" width="20" height="10.8" rx="3.2" stroke="currentColor" stroke-opacity=".38"/><rect x="2.2" y="2.2" width="15" height="7.6" rx="1.9" fill="currentColor"/></svg>
+        </span>
+      </div>
+
+      <div class="nav-large"><h2>设置</h2></div>
+
+      <div class="body">
+        <div class="statcard">
+          <div class="sc-top">
+            <span class="dot ok" style="width:11px;height:11px"></span>
+            <div>
+              <div class="sc-name">Zenbo</div>
+              <div class="sc-sub">192.168.1.138 · 8765 · 已连接</div>
+            </div>
+          </div>
+          <div class="sc-metrics">
+            <div class="metric"><div class="m-v">78%</div><div class="m-l">电量 · 充电中</div></div>
+            <div class="metric"><div class="m-v">12.4 GB</div><div class="m-l">剩余空间</div></div>
+            <div class="metric"><div class="m-v">0.42</div><div class="m-l">负载</div></div>
+          </div>
+          <div class="sc-actions">
+            <button class="btn btn-ghost">刷新</button>
+            <button class="btn btn-ghost">回充电座</button>
+          </div>
+        </div>
+
+        <div class="group">
+          <div class="group-label">连接</div>
+          <div class="list">
+            <div class="row">
+              <div class="ri"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="3" y="3" width="18" height="18" rx="4"/><path d="M8 12h8M12 8v8"/></svg></div>
+              <div><div class="rt">机器人服务</div><div class="rd">地址 · 端口 · 密码</div></div>
+              <div class="chev">›</div>
+            </div>
+            <div class="row">
+              <div class="ri"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6.5 18a3.5 3.5 0 0 1-.4-7A5 5 0 0 1 16 9.4 3.6 3.6 0 0 1 17.5 18z"/></svg></div>
+              <div><div class="rt">假云端</div><div class="rd">信令主机 · 证书 · 机器人 ID</div></div>
+              <div class="chev">›</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="group">
+          <div class="group-label">通话与播放</div>
+          <div class="list">
+            <div class="row">
+              <div class="ri"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2.6" y="6.2" width="13" height="11.6" rx="3"/><path d="m15.6 11.2 5.2-3v7.6l-5.2-3z"/></svg></div>
+              <div><div class="rt">看家与视频电话</div><div class="rd">媒体策略 · 高级选项</div></div>
+              <div class="chev">›</div>
+            </div>
+            <div class="row">
+              <div class="ri"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V6l10-2v12"/><circle cx="6.5" cy="18" r="2.6"/><circle cx="16.5" cy="16" r="2.6"/></svg></div>
+              <div><div class="rt">音乐与视频</div><div class="rd">曲库地址 · 默认清晰度</div></div>
+              <div class="chev">›</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="group" style="margin-bottom:0">
+          <div class="list">
+            <div class="row">
+              <div class="ri"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 11v5.5M12 7.8v.2"/></svg></div>
+              <div><div class="rt">关于与日志</div><div class="rd">0.6.0（4）</div></div>
+              <div class="chev">›</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div></div></div>
+    <figcaption>
+      <b>③ 设置（首屏）</b>
+      从「7 个长 Section 平铺」改成<b>状态卡 + 5 个入口</b>，跟官方 SettingsActivity 一个结构。首屏不出现任何输入框和开关，只负责告诉你去哪。危险操作在二级页里单独成组。
+    </figcaption>
+  </figure>
+
+  <!-- ============ 4 看家与视频电话 ============ -->
+  <figure>
+    <div class="slot"><div class="phone"><div class="screen">
+      <div class="sb">
+        <span>9:41</span>
+        <span class="icons">
+          <svg width="17" height="11" viewBox="0 0 17 11" fill="currentColor"><rect x="0" y="7" width="3" height="4" rx="1"/><rect x="4.5" y="5" width="3" height="6" rx="1"/><rect x="9" y="2.5" width="3" height="8.5" rx="1"/><rect x="13.5" y="0" width="3" height="11" rx="1"/></svg>
+          <svg width="25" height="12" viewBox="0 0 25 12" fill="none"><rect x=".6" y=".6" width="20" height="10.8" rx="3.2" stroke="currentColor" stroke-opacity=".38"/><rect x="2.2" y="2.2" width="15" height="7.6" rx="1.9" fill="currentColor"/></svg>
+        </span>
+      </div>
+
+      <div class="nav">
+        <span class="back">‹</span>
+        <span class="title">看家与视频电话</span>
+      </div>
+
+      <div class="body">
+        <div class="group" style="margin-top:6px">
+          <div class="group-label">媒体策略</div>
+          <div class="list">
+            <div class="opt on">
+              <div class="mark"></div>
+              <div>
+                <div class="ot">B · 音视频 + 数据通道</div>
+                <div class="od">日常用这个。能看画面、能转头、能走。</div>
+              </div>
+            </div>
+            <div class="opt">
+              <div class="mark"></div>
+              <div>
+                <div class="ot">E · 只发视频（诊断）</div>
+                <div class="od">画面出不来时用来排查。这条没有遥控。</div>
+              </div>
+            </div>
+          </div>
+          <div class="footer-note">切换后下一次呼叫生效，正在通话时改了不会打断。</div>
+        </div>
+
+        <div class="group">
+          <div class="group-label">高级</div>
+          <div class="list">
+            <div class="row">
+              <div><div class="rt">使用 STUN</div><div class="rd">局域网用不上，默认关</div></div>
+              <div class="sw"></div>
+            </div>
+            <div class="row">
+              <div><div class="rt">呼叫前先挂断一次</div><div class="rd">机器人可能拉黑，别常开</div></div>
+              <div class="sw"></div>
+            </div>
+          </div>
+          <div class="footer-note">「看家时也发送手机画面」这个开关已删除——官方看家本来就不发摄像头，留着只会误导。</div>
+        </div>
+
+        <div class="group">
+          <div class="group-label">恢复</div>
+          <div class="list">
+            <div class="row"><div class="rt">恢复默认设置</div><div class="chev">›</div></div>
+          </div>
+        </div>
+      </div>
+    </div></div></div>
+    <figcaption>
+      <b>④ 二级页：看家与视频电话</b>
+      两档策略从「一行 Picker」改成两张可读的选项卡——现在 Picker 收起时看不到 detail，选错了才发现没有遥控。开关一律带一行后果说明，不再有只写功能的开关。
+    </figcaption>
+  </figure>
+
+  <!-- ============ 5 视频电话 ============ -->
+  <figure>
+    <div class="slot"><div class="phone" style="background:#000"><div class="screen dark">
+      <div class="remote"><span class="hint">机器人画面 16:9</span></div>
+
+      <div class="vc-top">
+        <div>
+          <div class="nm">Zenbo</div>
+          <div class="tm">00:42</div>
+        </div>
+        <div class="batt">78%</div>
+      </div>
+
+      <div class="pip">本机画面</div>
+
+      <div class="vc-bottom">
+        <div class="vc-row">
+          <div class="vc-btn">
+            <div class="vc-circle blue">
+              <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="2.6" y="6.2" width="13" height="11.6" rx="3"/><path d="m15.6 11.2 5.2-3v7.6l-5.2-3z"/><path d="M3 3l18 18" stroke-width="2"/></svg>
+            </div>
+            <div class="vc-label">关闭视频</div>
+          </div>
+          <div class="vc-btn">
+            <div class="vc-circle red">
+              <svg width="27" height="27" viewBox="0 0 24 24" fill="#fff"><path d="M12 9.3c-2.2 0-4.3.5-6.1 1.5-.6.3-.9.9-.9 1.5v1.5c0 .7.6 1.2 1.2 1.2h1.9c.6 0 1.1-.4 1.2-1l.2-1.2c.8-.2 1.6-.3 2.5-.3s1.7.1 2.5.3l.2 1.2c.1.6.6 1 1.2 1h1.9c.6 0 1.2-.5 1.2-1.2v-1.5c0-.6-.3-1.2-.9-1.5A12.9 12.9 0 0012 9.3z"/></svg>
+            </div>
+            <div class="vc-label">挂断</div>
+          </div>
+          <div class="vc-btn">
+            <div class="vc-circle blue">
+              <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2.5" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/><path d="M3 3l18 18" stroke-width="2"/></svg>
+            </div>
+            <div class="vc-label">关闭麦克风</div>
+          </div>
+        </div>
+        <div class="vc-small">
+          <div class="vc-mini">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9v6h4l5 4V5L8 9H4z"/></svg>
+            扬声器
+          </div>
+          <div class="vc-mini">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8.5A2.5 2.5 0 0 1 5.5 6h5L20 12l-9.5 6h-5A2.5 2.5 0 0 1 3 15.5z"/><path d="M9 6v12"/></svg>
+            切镜头
+          </div>
+          <div class="vc-mini">日志</div>
+        </div>
+      </div>
+    </div></div></div>
+    <figcaption>
+      <b>⑤ 视频电话（竖屏）</b>
+      按官方原厂形态收成三个圆键：关闭视频 / 挂断 / 关闭麦克风，一眼就知道哪个是救命键。现在四个同权重胶囊并排，挂断和「切镜头」长得一样大——这是最需要改的地方。
+    </figcaption>
+  </figure>
+
+  <!-- ============ 6 呼叫中 ============ -->
+  <figure>
+    <div class="slot"><div class="phone" style="background:#000"><div class="screen dark">
+      <div class="dialing">
+        <div class="avatar">
+          <svg width="56" height="56" viewBox="0 0 24 24" fill="none" stroke="rgba(255,255,255,.9)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="2.6" y="6.2" width="13" height="11.6" rx="3"/><path d="m15.6 11.2 5.2-3v7.6l-5.2-3z"/></svg>
+        </div>
+        <div class="d-name">Zenbo</div>
+        <div class="d-state">正在呼叫…</div>
+        <div class="d-timer">00:07</div>
+        <div class="d-hint">机器人需要有人点它屏幕上的「接听」，<br>或者对它说一句「接听」。</div>
+        <div class="d-bottom">
+          <div class="d-circle">
+            <svg width="28" height="28" viewBox="0 0 24 24" fill="#fff"><path d="M12 9.3c-2.2 0-4.3.5-6.1 1.5-.6.3-.9.9-.9 1.5v1.5c0 .7.6 1.2 1.2 1.2h1.9c.6 0 1.1-.4 1.2-1l.2-1.2c.8-.2 1.6-.3 2.5-.3s1.7.1 2.5.3l.2 1.2c.1.6.6 1 1.2 1h1.9c.6 0 1.2-.5 1.2-1.2v-1.5c0-.6-.3-1.2-.9-1.5A12.9 12.9 0 0012 9.3z"/></svg>
+          </div>
+          <div class="d-cap">取消呼叫</div>
+        </div>
+      </div>
+    </div></div></div>
+    <figcaption>
+      <b>⑥ 呼叫中</b>
+      头像 + 名字 + 计时器 + 一句「为什么还没接」的说明。20 秒后这行字变成「机器人没有接听」并弹出「再拨一次 / 返回」，而不是让人对着转圈猜。
+    </figcaption>
+  </figure>
+
+</main>
+
+<script>
+  // 纯展示：让开关和选项可以点一下看反馈
+  document.querySelectorAll('.sw').forEach(function(el){
+    el.addEventListener('click', function(){ el.classList.toggle('on'); });
+  });
+  document.querySelectorAll('.opt').forEach(function(el){
+    el.addEventListener('click', function(){
+      document.querySelectorAll('.opt').forEach(function(o){ o.classList.remove('on'); });
+      el.classList.add('on');
+    });
+  });
+</script>
+</body>
+</html>

@@ -85,7 +85,16 @@ final class HomecamMediaSession: NSObject {
     private var lastOfferSDP = ""
     private var midByIndex: [Int32: String] = [:]
     private let stunURL = "stun:stun.l.google.com:19302"
-    private let dataChannelLabel = "sdk_user"
+    /// 数据通道名。看家用 `sdk_user`，官方建图用 `SLAM user`（大小写和空格都不能改）。
+    private var dataChannelLabel = "sdk_user"
+    /// 【2026-12-11 20:55】建图模式。
+    ///
+    /// 官方建图里**机器人是 offerer**：客户端连上 9256 后什么都不发，等机器人发 offer
+    /// 再 answer，answer 之后紧跟一条 `{"type":"cusid","id":...}`。
+    /// 所以建图时必须 ① 不发本地 offer ② answer 后补 cusid ③ 通道名换成 SLAM user。
+    var isSlamMode = false
+    /// 建图时用来发 cusid 的值，必须和机器人启动时 `checked_cusId` 一致。
+    var slamCusid: String?
     /// WebRTC SSL must be initialised once per process, not once per session.
     private static let sslReady: Bool = {
         _ = RTCInitializeSSL()
@@ -99,6 +108,18 @@ final class HomecamMediaSession: NSObject {
             self.openPeerConnection()
             self.drainSignals()
         }
+    }
+
+    /// 【2026-12-11 20:57】以"建图客户端"身份启动：不发本地 offer，只建连接等机器人发。
+    ///
+    /// 这套角色和看家相反：看家是手机发 offer、机器人 answer；建图是机器人发 offer、
+    /// 手机 answer 并紧跟 cusid。官方 `DirectControlFragment` 就是这么走的。
+    func startAsSlamClient(cusid: String) {
+        isSlamMode = true
+        slamCusid = cusid
+        dataChannelLabel = "SLAM user"
+        onLog?("建图模式：通道= SLAM user，等机器人发 offer（cusid=\(cusid)）")
+        startOfferIfNeeded()
     }
 
     func receive(_ text: String) {
@@ -209,7 +230,7 @@ final class HomecamMediaSession: NSObject {
         // waits for that offer and answers. Keep a short wait so a robot that
         // offers first can still be answered.
         DispatchQueue.main.asyncAfter(deadline: .now() + strategy.offerDelay) { [weak self] in
-            guard let self, self.peerConnection === pc, !self.answeringRemoteOffer else { return }
+            guard let self, self.peerConnection === pc, !self.answeringRemoteOffer, !self.isSlamMode else { return }
             self.onLog?("本机发起（等待 \(String(format: "%.2f", self.strategy.offerDelay)) 秒后）")
             self.createAndSendOffer(pc)
         }
@@ -318,6 +339,12 @@ final class HomecamMediaSession: NSObject {
                 ])
                 self.onSend?(json)
                 self.onLog?("已发送 answer")
+                // 【2026-12-11 20:57】建图：answer 之后必须**紧跟** cusid，顺序不能反。
+                // 机器人收到后做 equals(mCusID)，不等就发 CUSIDNOT → 取消建图 → 删子图库 → 挂断。
+                if let cusid = self.slamCusid, !cusid.isEmpty {
+                    self.onSend?("{\"id\":\"\(cusid)\",\"type\":\"cusid\"}")
+                    self.onLog?("已发送 cusid \(cusid)")
+                }
                 self.onLog?("完整 answer 出站 \(json)")
                 self.logSummary()
             }
