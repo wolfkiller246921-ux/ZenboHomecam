@@ -106,6 +106,19 @@ final class SlamService: ObservableObject {
         var dismissCommand: String?
     }
 
+    /// `/slamhasmap` 的返回。
+    /// `hasMap` 以**两个房间库**为准；图目录里的历史残留单独算 `staleOnly`（不算有图）。
+    struct HasMapInfo: Identifiable {
+        let id = UUID()
+        var hasMap: Bool
+        var staleOnly: Bool
+        var labelCount: Int
+        var planningCount: Int
+        var files: Int
+        var bytes: Int64
+        var note: String
+    }
+
     @Published var activeAlert: SlamAlert?
     /// 原地转圈阶段的扫描进度 0…1（机器人推 `isUpdateKeyFrameProgress`）
     @Published private(set) var scanProgress: Double?
@@ -132,6 +145,36 @@ final class SlamService: ObservableObject {
     var isReady: Bool { stage == .ready }
 
     // MARK: - 生命周期
+
+    /// 点「开始建图」前先问机器人：这一下会不会清掉已有地图。
+    ///
+    /// 官方 `CalleeActivity` 一 onCreate 就清图目录，**没有回收站**，所以必须先问。
+    /// 走 APK 的 `GET /slamhasmap`（纯只读，不建图、不清库）。
+    /// 返回 nil 表示探测失败——按"没有图"继续，但会记一行日志。
+    func probeHasMap(host: String, port: Int, password: String) async -> HasMapInfo? {
+        let client = RobotWebAPI(host: host, port: port)
+        _ = try? await client.login(password: password)
+        guard let r = try? await client.get("/slamhasmap") else {
+            log("探测 /slamhasmap 失败（按无图继续）")
+            return nil
+        }
+        guard (r["ok"] as? Bool) == true else {
+            log("探测 /slamhasmap 返回 ok=false（按无图继续）")
+            return nil
+        }
+        let info = HasMapInfo(
+            hasMap: r["hasMap"] as? Bool ?? false,
+            staleOnly: r["staleOnly"] as? Bool ?? false,
+            labelCount: (r["labelCount"] as? NSNumber)?.intValue ?? 0,
+            planningCount: (r["planningCount"] as? NSNumber)?.intValue ?? 0,
+            files: (r["files"] as? NSNumber)?.intValue ?? 0,
+            bytes: (r["bytes"] as? NSNumber)?.int64Value ?? 0,
+            note: r["note"] as? String ?? ""
+        )
+        let tail = info.staleOnly ? "（只有 \(info.files) 个残留文件，无房间记录）" : ""
+        log("探测结果：hasMap=\(info.hasMap) 标注库=\(info.labelCount) 规划库=\(info.planningCount)\(tail)")
+        return info
+    }
 
     func start(host: String, port: Int, password: String) {
         guard stage == .idle || isFailed else { return }

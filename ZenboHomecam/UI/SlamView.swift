@@ -27,6 +27,10 @@ struct SlamView: View {
     @State private var showCompass = false
     /// 罗盘指针当前角度（度，顺时针，0 = 正上）。确定后写进 `slam.compassAngle`。
     @State private var compassDrag: Double = 0
+    /// 正在问机器人"有没有图"
+    @State private var probing = false
+    /// 探测到已有地图时，先弹这个再决定要不要清
+    @State private var wipeInfo: SlamService.HasMapInfo?
 
     /// 官方尺寸（Android dp = iOS pt）。数值来自 `resources.arsc` 与布局 XML。
     private enum Metric {
@@ -63,13 +67,14 @@ struct SlamView: View {
                     }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button(slam.isReady ? "结束" : "开始") {
+                    Button(slam.isReady ? "结束" : (probing ? "检查中…" : "开始")) {
                         if slam.isReady {
                             confirmStop = true
-                        } else {
-                            slam.start(host: robot.host, port: robot.port, password: robot.password)
+                        } else if !probing {
+                            beginWithMapCheck()
                         }
                     }
+                    .disabled(probing)
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
@@ -162,6 +167,10 @@ struct SlamView: View {
                 // 阻断性错误（抱起 / 没拔电 / 存储不足 / 系统错误 / 网络断线）
                 if let alert = slam.activeAlert {
                     alertLayer(alert)
+                }
+                // 开始建图前查到已有地图 → 必须先确认（官方一建图就清库，无回收站）
+                if let info = wipeInfo {
+                    wipeLayer(info)
                 }
                 // 罗盘转盘（人工标朝向，无传感器）
                 if showCompass {
@@ -636,6 +645,84 @@ struct SlamView: View {
             .overlay(
                 RoundedRectangle(cornerRadius: 14)
                     .stroke(Self.neon.opacity(0.5), lineWidth: 1)
+            )
+        }
+    }
+
+    // MARK: - 开始前的地图检查（官方一建图就清库，没有回收站）
+
+    /// 先问机器人"有没有图"：有就弹确认，没有就直接开。
+    /// 判定在机器人侧做（`/slamhasmap` 以两个房间库为准，目录里的历史残留不算有图）。
+    private func beginWithMapCheck() {
+        probing = true
+        Task {
+            let info = await slam.probeHasMap(host: robot.host, port: robot.port, password: robot.password)
+            probing = false
+            if let info, info.hasMap {
+                wipeInfo = info
+            } else {
+                slam.start(host: robot.host, port: robot.port, password: robot.password)
+            }
+        }
+    }
+
+    private func wipeLayer(_ info: SlamService.HasMapInfo) -> some View {
+        ZStack {
+            Color.black.opacity(0.6).ignoresSafeArea()
+
+            VStack(spacing: 12) {
+                HStack(spacing: 10) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 22))
+                        .foregroundStyle(Color.orange)
+                    Text("机器人上已有地图")
+                        .font(.system(size: 19, weight: .medium))
+                }
+
+                Text(info.note.isEmpty ? "开始建图会清空机器人上的地图，且无法恢复。" : info.note)
+                    .font(.system(size: 14))
+                    .foregroundStyle(.white.opacity(0.85))
+                    .multilineTextAlignment(.center)
+
+                Text("房间：标注库 \(info.labelCount) · 规划库 \(info.planningCount)")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.white.opacity(0.6))
+
+                HStack(spacing: 12) {
+                    Button("取消") { wipeInfo = nil }
+                        .buttonStyle(.plain)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 10)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8)
+                                .stroke(Color.white.opacity(0.4), lineWidth: 1)
+                        )
+
+                    Button("清空并重建") {
+                        wipeInfo = nil
+                        slam.start(host: robot.host, port: robot.port, password: robot.password)
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(Self.warn)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 10)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8)
+                            .stroke(Self.warn.opacity(0.8), lineWidth: 1)
+                    )
+                }
+                .font(.system(size: 16, weight: .medium))
+            }
+            .foregroundStyle(.white)
+            .padding(22)
+            .frame(maxWidth: 330)
+            .background(
+                RoundedRectangle(cornerRadius: 14)
+                    .fill(Color.black.opacity(0.93))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 14)
+                    .stroke(Color.orange.opacity(0.6), lineWidth: 1)
             )
         }
     }
