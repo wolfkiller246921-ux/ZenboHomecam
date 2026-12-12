@@ -96,6 +96,22 @@ final class SlamService: ObservableObject {
     /// 会话是 `didAdd stream` → `attach(video:)` 这条路径给的，Plan B 语义下一个 stream 里最多一条。
     @Published private(set) var videoTrack: RTCVideoTrack?
 
+    /// 建图过程中的阻断性提示。对应官方那几类弹窗（文案直接抄官方中文资源）。
+    struct SlamAlert: Identifiable {
+        let id = UUID()
+        var title: String
+        var message: String
+        /// 点「知道了」要回给机器人的消警命令；nil 表示只提示、不回。
+        /// 官方三类可消：`ERROR_KIDNAP_DISMISS` / `ERROR_UNPLUG_AC_DISMISS` / `INSUFFICIENT_STORAGE_DISMISS`。
+        var dismissCommand: String?
+    }
+
+    @Published var activeAlert: SlamAlert?
+    /// 原地转圈阶段的扫描进度 0…1（机器人推 `isUpdateKeyFrameProgress`）
+    @Published private(set) var scanProgress: Double?
+    /// 罗盘转盘上人工标注的朝向（度）。等保存流程做进来后作为子图 `orientation` 上报。
+    @Published var compassAngle: Double = 0
+
     /// 与上一个打点的直线距离（米）。位姿还没到手时返回 nil。
     var distanceFromLastWaypoint: Double? {
         guard let last = waypoints.last, pose.valid else { return nil }
@@ -229,6 +245,9 @@ final class SlamService: ObservableObject {
         submaps.removeAll()
         mapImage = nil
         videoTrack = nil
+        activeAlert = nil
+        scanProgress = nil
+        compassAngle = 0
         pose = Pose()
         Task { [weak self] in
             guard let api = self?.api else { return }
@@ -278,6 +297,15 @@ final class SlamService: ObservableObject {
         session?.sendCommand("slam_create_new_map")
         lastMessage = "已新建房间"
         log("新房间")
+    }
+
+    /// 关掉当前提示。有消警命令就回给机器人 —— 官方三类错误都要回，否则机器人那边一直挂着那条警。
+    func dismissAlert() {
+        if let cmd = activeAlert?.dismissCommand {
+            session?.sendCommand(cmd)
+            log("已回消警命令 \(cmd)")
+        }
+        activeAlert = nil
     }
 
     // MARK: - 内部
@@ -342,18 +370,42 @@ final class SlamService: ObservableObject {
             compassOn = true
             log("指南针已启用")
             return
+        // ---- 阻断性错误：文案全抄官方 `values-zh-rCN`，别自己编 ----
+        case "ERROR_KIDNAP":
+            activeAlert = SlamAlert(
+                title: "扫描中断",
+                message: "请将 Zenbo 放回原本的扫描点与方向，才能确保扫描地图的正确性",
+                dismissCommand: "ERROR_KIDNAP_DISMISS")
+            return
+        case "ERROR_UNPLUG_AC", "ERROR_UNPLUG_POWER":
+            activeAlert = SlamAlert(
+                title: "无法执行扫描",
+                message: "请协助 Zenbo 拔除电源，才能继续执行扫描地图",
+                dismissCommand: "ERROR_UNPLUG_AC_DISMISS")
+            return
+        case "INSUFFICIENT_STORAGE", "ERROR_INSUFFICIENT_STORAGE":
+            activeAlert = SlamAlert(
+                title: "存储空间不足",
+                message: "Zenbo 的存储空间不足以继续扫描，请问是否要保存目前的进度？",
+                dismissCommand: "INSUFFICIENT_STORAGE_DISMISS")
+            return
+        case "STATE_SYSTEM_ERROR", "SYSTEM_ERROR", "robot_slam_error":
+            activeAlert = SlamAlert(
+                title: "无法执行扫描",
+                message: "系统发生错误，将会清除所有数据并重新开始扫描",
+                dismissCommand: nil)
+            return
+        case "robot_slam_reconnect", "network_unstable_reconnect":
+            activeAlert = SlamAlert(
+                title: "网络断线",
+                message: "请确认手机与 Zenbo 端的网络连接状态",
+                dismissCommand: nil)
+            return
         case "status_battery_charging":
             charging = true
             return
         case "status_battery_low":
             batteryLow = true
-            return
-        case "robot_slam_error":
-            lastMessage = "机器人报告建图错误"
-            log("机器人报 robot_slam_error")
-            return
-        case "robot_slam_reconnect":
-            log("机器人要求重连")
             return
         default:
             break
@@ -364,6 +416,8 @@ final class SlamService: ObservableObject {
             let raw = text.dropFirst("sync_data_size:".count).trimmingCharacters(in: .whitespaces)
             let n = Int(raw) ?? -1
             prepareSubmapSlots(n)
+            // 到这一步说明原地转圈扫完了，进度框该收了
+            scanProgress = nil
             // 必须回这条，机器人收到才继续发子图（`DirectControlFragment:586`）
             session?.sendCommand("sync_data_size_success")
             log("子图共 \(n) 张，已回应 sync_data_size_success")
@@ -384,11 +438,16 @@ final class SlamService: ObservableObject {
             return
         }
         if text.hasPrefix("ERROR_") {
+            // 走到这里的是没在上面单独处理的错误码（如 `ERROR_FAIL_BUILD_KEYFRAME`）。
+            // 这些不阻断会话，官方也只是记一行 / 提示重试，所以不弹窗、不改 stage。
             lastMessage = text
-            log("机器人报错 \(text)")
-            if text.contains("UNPLUG_AC") {
-                fail("机器人还插着电，建图要求拔电离开充电座")
-            }
+            log("机器人报错 \(text)（可重试）")
+            return
+        }
+        // 扫描进度：`{"isUpdateKeyFrameProgress":true,"current_progress":i,"total_progress":n}`
+        // 手机端算法：`(int)((current / total) * 100)`（`slamremote/DirectControlFragment:806`）
+        if text.hasPrefix("{"), text.contains("isUpdateKeyFrameProgress") {
+            parseScanProgress(text)
             return
         }
         if text.hasPrefix("{"), text.contains("current_position_x") {
@@ -442,6 +501,17 @@ final class SlamService: ObservableObject {
         }
         guard let n = obj["current_distance"] as? NSNumber, n.doubleValue > 0 else { return }
         obstacleDistance = n.doubleValue
+    }
+
+    /// `{"isUpdateKeyFrameProgress":true,"current_progress":i,"total_progress":n}`
+    private func parseScanProgress(_ json: String) {
+        guard let data = json.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
+        guard let cur = (obj["current_progress"] as? NSNumber)?.doubleValue,
+              let tot = (obj["total_progress"] as? NSNumber)?.doubleValue, tot > 0 else { return }
+        let p = min(max(cur / tot, 0), 1)
+        scanProgress = p
+        if p >= 1 { log("关键帧进度 100%") }
     }
 
     // MARK: - 子图 / 打点同步（官方 `slamremote/b/d.java`、`b/c.java`）

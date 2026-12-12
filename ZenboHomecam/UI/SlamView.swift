@@ -24,6 +24,9 @@ struct SlamView: View {
     /// 当前按着哪个方向。四个键共用一套手势，靠它保证一次只走一个方向。
     @State private var pressedDir: String?
     @State private var showLog = false
+    @State private var showCompass = false
+    /// 罗盘指针当前角度（度，顺时针，0 = 正上）。确定后写进 `slam.compassAngle`。
+    @State private var compassDrag: Double = 0
 
     /// 官方尺寸（Android dp = iOS pt）。数值来自 `resources.arsc` 与布局 XML。
     private enum Metric {
@@ -67,6 +70,16 @@ struct SlamView: View {
                             slam.start(host: robot.host, port: robot.port, password: robot.password)
                         }
                     }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        compassDrag = slam.compassAngle
+                        showCompass = true
+                    } label: {
+                        Image(systemName: "safari")
+                    }
+                    .disabled(!slam.isReady)
+                    .accessibilityLabel("罗盘")
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
@@ -141,6 +154,19 @@ struct SlamView: View {
                 .allowsHitTesting(false)
 
                 centerHint
+
+                // 原地转圈阶段的进度框（官方居中，槽体 427pt，按屏宽等比缩）
+                if let p = slam.scanProgress {
+                    scanProgressLayer(p, width: geo.size.width)
+                }
+                // 阻断性错误（抱起 / 没拔电 / 存储不足 / 系统错误 / 网络断线）
+                if let alert = slam.activeAlert {
+                    alertLayer(alert)
+                }
+                // 罗盘转盘（人工标朝向，无传感器）
+                if showCompass {
+                    compassLayer
+                }
             }
             // ④ 控件层，位置全部照官方
             .overlay(alignment: .bottomLeading) { wheel }
@@ -520,6 +546,158 @@ struct SlamView: View {
             }
         }
         .opacity(slam.isReady && slam.mapImage != nil ? 0 : 1)
+    }
+
+    // MARK: - 扫描进度（官方槽体 427pt，按屏宽等比缩）
+
+    private func scanProgressLayer(_ p: Double, width: CGFloat) -> some View {
+        let k = min(1, (width - 48) / 427)
+        let fill = CGFloat(min(max(354 * p, 2), 354))
+        let headX = CGFloat(29 + 340 * p)
+        return VStack(spacing: 6) {
+            HStack(spacing: 14) {
+                Text("扫描进度")
+                    .font(.system(size: 19))
+                Text("\(Int((p * 100).rounded()))%")
+                    .font(.system(size: 26, weight: .medium))
+                    .shadow(color: Self.warn, radius: 4)
+            }
+            .foregroundStyle(.white)
+
+            ZStack(alignment: .leading) {
+                Image("slam_scanningbox")
+                    .resizable()
+                    .frame(width: 427, height: 37)
+                Image("slam_scanningbox_line")
+                    .resizable()
+                    .frame(width: 354, height: 31)
+                    .offset(x: 36)
+                Image("slam_scanning_stripe")
+                    .resizable(resizingMode: .tile)
+                    .frame(width: fill, height: 11)
+                    .offset(x: 36)
+                Image("slam_scanning_head")
+                    .resizable()
+                    .frame(width: 15, height: 31)
+                    .offset(x: headX)
+            }
+            .frame(width: 427, height: 37)
+        }
+        .padding(.vertical, 16)
+        .padding(.horizontal, 22)
+        .background(
+            RoundedRectangle(cornerRadius: 10)
+                .fill(Color.black.opacity(0.55))
+        )
+        .scaleEffect(k)
+        .allowsHitTesting(false)
+    }
+
+    // MARK: - 阻断性错误
+
+    private func alertLayer(_ alert: SlamService.SlamAlert) -> some View {
+        ZStack {
+            Color.black.opacity(0.55).ignoresSafeArea()
+
+            VStack(spacing: 14) {
+                HStack(spacing: 10) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 22))
+                        .foregroundStyle(Color.orange)
+                    Text(alert.title)
+                        .font(.system(size: 19, weight: .medium))
+                }
+                Text(alert.message)
+                    .font(.system(size: 15))
+                    .multilineTextAlignment(.center)
+                    .foregroundStyle(.white.opacity(0.85))
+
+                Button {
+                    slam.dismissAlert()
+                } label: {
+                    Text("知道了")
+                        .font(.system(size: 17, weight: .medium))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 10)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8)
+                                .stroke(Self.neon, lineWidth: 1)
+                        )
+                }
+                .buttonStyle(.plain)
+            }
+            .foregroundStyle(.white)
+            .padding(22)
+            .frame(maxWidth: 320)
+            .background(
+                RoundedRectangle(cornerRadius: 14)
+                    .fill(Color.black.opacity(0.92))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 14)
+                    .stroke(Self.neon.opacity(0.5), lineWidth: 1)
+            )
+        }
+    }
+
+    // MARK: - 罗盘转盘（人工标朝向，不是传感器）
+
+    private var compassLayer: some View {
+        ZStack {
+            Color.black.opacity(0.7).ignoresSafeArea()
+
+            ZStack {
+                Image("slam_compass")
+                    .resizable()
+                    .frame(width: 81, height: 81)
+                Image("slam_compass_pointer")
+                    .resizable()
+                    .frame(width: 151, height: 151)
+                    .rotationEffect(.degrees(compassDrag))
+                Image("slam_compass_scale")
+                    .resizable()
+                    .frame(width: 164, height: 164)
+                Text("N")
+                    .font(.system(size: 17, weight: .medium))
+                    .foregroundStyle(Color(red: 6.0 / 255, green: 201.0 / 255, blue: 213.0 / 255))
+                    .offset(y: -108)
+            }
+            .frame(width: 250, height: 250)
+            .contentShape(Circle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { v in
+                        // 圆心＝这块 250×250 的中心
+                        let dx = Double(v.location.x - 125)
+                        let dy = Double(v.location.y - 125)
+                        let deg = atan2(dx, -dy) * 180 / .pi
+                        compassDrag = deg
+                        // 官方存的是 0…360 的度，上报时再换算成弧度
+                        slam.compassAngle = (deg + 360).truncatingRemainder(dividingBy: 360)
+                    }
+            )
+
+            VStack {
+                Spacer()
+                HStack {
+                    Spacer()
+                    VStack(alignment: .trailing, spacing: 12) {
+                        Button("确定") { showCompass = false }
+                            .font(.system(size: 21, weight: .medium))
+                            .foregroundStyle(Self.neon)
+                        Button("取消") {
+                            compassDrag = 0
+                            slam.compassAngle = 0
+                            showCompass = false
+                        }
+                        .font(.system(size: 15))
+                        .foregroundStyle(.white.opacity(0.6))
+                    }
+                    .padding(.trailing, 32)
+                    .padding(.bottom, 40)
+                }
+            }
+        }
     }
 
     // MARK: - 日志
