@@ -1,0 +1,13 @@
+{
+  "images": [
+    {
+      "filename": "btn_nowlocation_showscandot_pressing.png",
+      "idiom": "universal",
+      "scale": "3x"
+    }
+  ],
+  "info": {
+    "author": "xcode",
+    "version": 1
+  }
+}

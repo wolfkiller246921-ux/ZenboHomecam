@@ -89,6 +89,9 @@ final class SlamService: ObservableObject {
     @Published private(set) var compassOn = false
     /// 机器人同步过来的子图（先 `sync_data_size` 建槽，再逐张 `sync_data_from_zenbo` 填）
     @Published private(set) var submaps: [Submap] = []
+    /// 前方障碍距离（米）。机器人只在**按方向键期间**推（`isStartDetectDistance`），
+    /// 松手就清零。官方阈值：≤0.35 危险 / 0.35~0.6 靠近 / >0.6 安全。
+    @Published private(set) var obstacleDistance: Double?
 
     /// 与上一个打点的直线距离（米）。位姿还没到手时返回 nil。
     var distanceFromLastWaypoint: Double? {
@@ -237,6 +240,8 @@ final class SlamService: ObservableObject {
             cmd = "body_\(dir)_event_\(down ? "down" : "up")"
         }
         session?.sendCommand(cmd)
+        // 松手后机器人停止测距，本地也把障碍条清掉（否则会停在最后一格不走）。
+        if !down { obstacleDistance = nil }
         log("\(dir) \(down ? "按住" : "松开")")
     }
 
@@ -377,6 +382,12 @@ final class SlamService: ObservableObject {
             parsePose(text)
             return
         }
+        // 障碍距离：`{"isStartDetectDistance":true,"current_distance":0.42}`
+        // 机器人端攒 10 个样本取平均才推一次（`slamhost/DirectControlFragment:596-667`）
+        if text.hasPrefix("{"), text.contains("current_distance") {
+            parseObstacleDistance(text)
+            return
+        }
         // 地图是一条长 base64（官方 `utils/b.a(String)` 直接 Base64.decode + decodeByteArray，
         // 没有限定格式）。PNG 一定以 `iVBOR` 开头、JPEG 以 `/9j/` 开头，两种都收。
         if text.hasPrefix("iVBOR") || text.hasPrefix("/9j/") {
@@ -405,6 +416,19 @@ final class SlamService: ObservableObject {
         }
         p.valid = true
         pose = p
+    }
+
+    /// `{"isStartDetectDistance":true,"current_distance":0.42}`
+    /// `isStartDetectDistance=false` 表示这次推送只是"停止测量"，此时把条清掉。
+    private func parseObstacleDistance(_ json: String) {
+        guard let data = json.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
+        if let on = obj["isStartDetectDistance"] as? Bool, !on {
+            obstacleDistance = nil
+            return
+        }
+        guard let n = obj["current_distance"] as? NSNumber, n.doubleValue > 0 else { return }
+        obstacleDistance = n.doubleValue
     }
 
     // MARK: - 子图 / 打点同步（官方 `slamremote/b/d.java`、`b/c.java`）

@@ -1,17 +1,17 @@
 import SwiftUI
 
-/// 建图页：地图（含机器人位置与朝向）+ 方向盘 + 扫描/打点。
+/// 建图页 —— 按 `_homecam/设计/建图界面规格书-20261212.md` 复刻官方走动界面。
 ///
-/// 对照 `_homecam/设计/建图界面规格书-20261212.md`（官方 6 个界面已全部解出）做的**过渡版本**：
-/// 布局仍是普通 SwiftUI，还没照官方的"视频全屏 + −45° 方向盘 + 障碍条"重排。
+/// 所有尺寸/颜色/字号来自官方 APK 的 `resources.arsc` + 布局 XML（androguard 解出来的实测值），
+/// 不是估的：Android `dp` 与 iOS `pt` 同量级，这里直接按 1dp = 1pt 摆。
 ///
-/// **官方有、这里还没做的**（不是漏了，是排在视觉复刻那一轮）：
-/// - 视频全屏背景、3 米线、150~300cm 刻度
-/// - 障碍条 `safebar`：数据源**已确认**（机器人 `isStartDetectDistance` + `current_distance`），
-///   素材已备好在 `_homecam/素材-建图/01-障碍条/`
-/// - 精确 / 普通模式按钮：已确认**不用做**（只改本地"打点太密"的提示阈值 1.5m→3.0m）
-/// - 罗盘转盘：已拆清（人工拖指针 + atan2，无传感器），见 `2026-12-11-建图链路与语音机制.md` 5.7
-/// - 扫描进度百分比、完成→命名→保存
+/// **和官方的已知差异（有意为之，不是漏了）**
+/// - 官方第 1 层是**机器人摄像头视频**铺满全屏；建图会话现在走的是纯数据通道（`.slam` 策略关了音视频），
+///   所以这一层用地图大图代替，等视频接进来换成视频层即可。
+/// - 官方 150/200/250/300cm 四个数字由代码按实时距离切显隐，**触发阈值没拆到**（见规格书 §9.4），
+///   这里当静态透视刻度画，不声称是实时值。
+/// - 「完成建图」按钮先置灰：保存/命名流程（`Submap::` + sid/uid 记账）还没接入。
+/// - 精准/普通模式弹窗不做（已确认它只改本地"打点过密"提示阈值 1.5m→3.0m）。
 ///
 /// ⚠️ 本页**不要**再套 `NavigationStack`：入口是 `MoreTab` 里的 `NavigationLink`，外层已有栈。
 struct SlamView: View {
@@ -22,111 +22,145 @@ struct SlamView: View {
     @State private var confirmStop = false
     /// 当前按着哪个方向。四个键共用一套手势，靠它保证一次只走一个方向。
     @State private var pressedDir: String?
+    @State private var showLog = false
+
+    /// 官方尺寸（Android dp = iOS pt）。数值来自 `resources.arsc` 与布局 XML。
+    private enum Metric {
+        static let edge: CGFloat = 10
+        static let edgeBottom: CGFloat = 11
+        static let finishTop: CGFloat = 138
+        static let finishLeading: CGFloat = 18
+        static let wheel: CGFloat = 196
+        static let wheelButton: CGFloat = 68
+        static let scan: CGFloat = 115
+        static let miniMapW: CGFloat = 175
+        static let miniMapH: CGFloat = 129
+        static let barW: CGFloat = 112
+        static let barH: CGFloat = 18
+    }
+
+    private static let neon = Color(red: 0, green: 1, blue: 240.0 / 255.0)
+    private static let warn = Color(red: 1, green: 6.0 / 255.0, blue: 6.0 / 255.0)
 
     var body: some View {
-        // 不套 NavigationStack：外层 MoreTab 已有栈，套了会双层标题栏、dismiss 行为不定。
-        VStack(spacing: 0) {
-            statusBar
-            mapArea
-            controls
-            logBar
-        }
-        .navigationTitle("建图")
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .topBarLeading) {
-                Button("关闭") {
-                    if slam.isReady {
-                        confirmStop = true
-                    } else {
-                        slam.stop()
-                        dismiss()
+        stage
+            .background(Color.black)
+            .navigationTitle("建图")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("关闭") {
+                        if slam.isReady {
+                            confirmStop = true
+                        } else {
+                            slam.stop()
+                            dismiss()
+                        }
                     }
                 }
-            }
-            ToolbarItem(placement: .topBarTrailing) {
-                Button(slam.isReady ? "结束" : "开始") {
-                    if slam.isReady {
-                        confirmStop = true
-                    } else {
-                        slam.start(host: robot.host, port: robot.port, password: robot.password)
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button(slam.isReady ? "结束" : "开始") {
+                        if slam.isReady {
+                            confirmStop = true
+                        } else {
+                            slam.start(host: robot.host, port: robot.port, password: robot.password)
+                        }
                     }
                 }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        showLog = true
+                    } label: {
+                        Image(systemName: "text.alignleft")
+                    }
+                    .accessibilityLabel("日志")
+                }
             }
-        }
-        .alert("结束建图？", isPresented: $confirmStop) {
-            Button("结束", role: .destructive) {
-                slam.stop()
-                dismiss()
+            .alert("结束建图？", isPresented: $confirmStop) {
+                Button("结束", role: .destructive) {
+                    slam.stop()
+                    dismiss()
+                }
+                Button("继续建图", role: .cancel) { }
+            } message: {
+                // 官方建图会话一 onCreate 就清 `/sdcard/.slammap`，中途退出＝旧图已删、新图未存。
+                Text("结束后机器人会回到桌面。注意：建图一进入就会清空机器人上的旧地图，中途退出不会保留这次扫的内容。")
             }
-            Button("继续建图", role: .cancel) { }
-        } message: {
-            // 原文案写的是"已经扫到的地图仍在机器人里，下次可以继续"，**这是错的**：
-            // 官方建图会话一 onCreate 就清 `/sdcard/.slammap`，中途退出＝旧图已删、新图未存。
-            Text("结束后机器人会回到桌面。注意：建图一进入就会清空机器人上的旧地图，中途退出不会保留这次扫的内容。")
-        }
-        .onDisappear {
-            // 页面被划走也要收干净，否则会话残留在机器人里会让遥控失效。
-            if slam.isReady { slam.stop() }
-        }
+            .onDisappear {
+                // 页面被划走也要收干净，否则会话残留在机器人里会让遥控失效。
+                if slam.isReady { slam.stop() }
+            }
+            .sheet(isPresented: $showLog) {
+                logSheet
+            }
     }
 
-    // MARK: - 状态条
+    // MARK: - 画面
 
-    private var statusBar: some View {
-        HStack(spacing: 10) {
-            Circle()
-                .fill(slam.isReady ? Color.green
-                      : (slam.stage.isBusy ? Color.orange : Color.secondary))
-                .frame(width: 8, height: 8)
-            Text(slam.stage.text)
-                .font(.callout.weight(.medium))
-                .lineLimit(1)
-            Spacer()
-            if slam.charging {
-                Image(systemName: "bolt.fill")
-                    .font(.caption)
-                    .foregroundStyle(.orange)
-            }
-            if let battery = slam.battery {
-                Text("\(battery)%")
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(slam.batteryLow ? Color.red : Color.secondary)
-            }
-            if let d = slam.distanceFromLastWaypoint {
-                Text(String(format: "距上点 %.1fm", d))
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
-            }
-            // 子图数只用来验证"四步握手通没通"：>0 说明 sync_data_size 回了、子图收到了。
-            if !slam.submaps.isEmpty {
-                Text("\(slam.submaps.count) 张子图")
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
-            }
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
-    }
-
-    // MARK: - 地图
-
-    private var mapArea: some View {
+    private var stage: some View {
         GeometryReader { geo in
-            mapCanvas(geo.size)
+            ZStack {
+                Color.black.ignoresSafeArea()
+
+                // ① 官方这里是摄像头画面；没有视频流时用地图大图顶上
+                mapField(geo.size)
+
+                // ② 渐变压暗（官方第 2 层，alpha 0.7；这里稍轻一点，免得地图全黑）
+                Image("bg_gradient")
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: geo.size.width, height: geo.size.height)
+                    .clipped()
+                    .opacity(0.6)
+                    .allowsHitTesting(false)
+
+                // ③ 三米线网格（官方第 3 层）+ 透视刻度
+                VStack(spacing: 0) {
+                    Spacer(minLength: 0)
+                    ZStack(alignment: .bottom) {
+                        Image("slam300line_green")
+                            .resizable()
+                            .scaledToFit()
+                            .frame(maxWidth: .infinity)
+                            .opacity(0.85)
+                        gridLabels
+                            .padding(.bottom, 6)
+                    }
+                }
+                .frame(width: geo.size.width, height: geo.size.height)
+                .allowsHitTesting(false)
+
+                centerHint
+            }
+            // ④ 控件层，位置全部照官方
+            .overlay(alignment: .bottomLeading) { wheel }
+            .overlay(alignment: .topTrailing) { topRightColumn.padding(.top, Metric.edgeBottom).padding(.trailing, Metric.edge) }
+            .overlay(alignment: .topLeading) { finishButton.padding(.top, Metric.finishTop).padding(.leading, Metric.finishLeading) }
+            .overlay(alignment: .topLeading) { lastPointBadge.padding(.top, Metric.edgeBottom).padding(.leading, Metric.edge) }
+            .overlay(alignment: .bottomTrailing) { scanButton.padding(.bottom, Metric.edgeBottom).padding(.trailing, Metric.edge) }
+            .overlay(alignment: .top) { obstacleBar.padding(.top, Metric.edgeBottom) }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color.black.opacity(0.03))
-        .clipShape(RoundedRectangle(cornerRadius: 14))
-        .padding(.horizontal, 16)
+    }
+
+    // MARK: - 地图（官方视频位）
+
+    private func mapField(_ size: CGSize) -> some View {
+        let box = CGSize(width: size.width, height: size.height * 0.70)
+        return VStack {
+            Spacer(minLength: 0)
+            mapCanvas(box)
+                .frame(width: box.width, height: box.height)
+            Spacer(minLength: 0)
+        }
+        .padding(.top, 24)
+        .padding(.bottom, 90)
+        .allowsHitTesting(false)
     }
 
     private func mapCanvas(_ box: CGSize) -> some View {
         ZStack {
             if let image = slam.mapImage {
                 mapLayer(image, box: box)
-            } else {
-                emptyHint
             }
         }
     }
@@ -139,6 +173,7 @@ struct SlamView: View {
                 .interpolation(.none)
                 .frame(width: fit.width, height: fit.height)
                 .position(x: fit.midX, y: fit.midY)
+                .opacity(0.9)
 
             ForEach(slam.waypoints) { wp in
                 waypointDot(wp, fit: fit, image: image)
@@ -149,17 +184,6 @@ struct SlamView: View {
             }
 
             scaleBar(fit: fit, image: image)
-        }
-    }
-
-    private var emptyHint: some View {
-        VStack(spacing: 8) {
-            Image(systemName: "map")
-                .font(.system(size: 32))
-                .foregroundStyle(.tertiary)
-            Text(slam.isReady ? "还没有地图，先按下面的「扫描打点」" : "点右上角「开始」")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
         }
     }
 
@@ -175,7 +199,6 @@ struct SlamView: View {
     }
 
     /// 米坐标 → 屏幕坐标。
-    ///
     /// 机器人给的 `current_position_x/y` 是米，乘 `scale_from_meter_to_pixel` 才是图上像素；
     /// 官方把 Y 翻过来（`bitmapCopy.getHeight() - pointF.y`），这里跟着翻。
     private func screenPoint(x: Double, y: Double, fit: CGRect, image: UIImage) -> CGPoint {
@@ -209,78 +232,76 @@ struct SlamView: View {
         let p = screenPoint(x: wp.x, y: wp.y, fit: fit, image: image)
         return ZStack {
             Circle()
-                .fill(Color.green)
-                .frame(width: 18, height: 18)
+                .fill(Self.neon.opacity(0.85))
+                .frame(width: 16, height: 16)
             Text("\(wp.index)")
-                .font(.system(size: 10, weight: .bold))
-                .foregroundStyle(.white)
+                .font(.system(size: 9, weight: .bold))
+                .foregroundStyle(.black)
         }
         .position(p)
     }
 
-    /// 左下角的 1 米标尺。地图是做等比缩放的，刻度线必须跟着缩放算，不能写死。
+    /// 左下角的 1 米标尺。地图做等比缩放，刻度线必须跟着算，不能写死。
     private func scaleBar(fit: CGRect, image: UIImage) -> some View {
         let iw = max(Double(image.size.width), 1)
         let length = max(fit.width * CGFloat(slam.pose.scale / iw), 6)
         return HStack(spacing: 4) {
             Rectangle()
-                .fill(Color.primary.opacity(0.5))
+                .fill(Self.neon.opacity(0.7))
                 .frame(width: length, height: 2)
             Text("1m")
                 .font(.system(size: 9, weight: .medium))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Self.neon)
         }
         .padding(8)
         .position(x: fit.minX + length / 2 + 12, y: fit.maxY - 12)
     }
 
-    // MARK: - 控件
+    // MARK: - 三米线刻度（官方靠实时距离切显隐，阈值未拆到，这里当静态透视）
 
-    private var controls: some View {
-        HStack(alignment: .center, spacing: 16) {
-            directionPad
-            scanButton
-            VStack(spacing: 8) {
-                Button {
-                    slam.newRoom()
-                } label: {
-                    Label("新房间", systemImage: "square.split.2x1")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.bordered)
-                .disabled(!slam.isReady)
-            }
-            .frame(maxWidth: 120)
+    private var gridLabels: some View {
+        VStack(spacing: 2) {
+            Text("300").font(.system(size: 10, weight: .medium))
+            Text("250").font(.system(size: 13, weight: .medium))
+            Text("200").font(.system(size: 16, weight: .medium))
+            Text("150").font(.system(size: 22, weight: .medium))
         }
-        .padding(.horizontal, 16)
-        .padding(.top, 12)
+        .foregroundStyle(.white.opacity(0.55))
+        .shadow(color: Self.neon.opacity(0.6), radius: 3)
+        .frame(maxWidth: .infinity)
     }
 
-    private var directionPad: some View {
-        VStack(spacing: 6) {
-            holdButton("往上走", "chevron.up", "forward")
-            HStack(spacing: 6) {
-                holdButton("左转", "arrow.uturn.left", "left")
-                holdButton("右转", "arrow.uturn.right", "right")
-            }
-            holdButton("往后退", "chevron.down", "backward")
+    // MARK: - 方向盘（官方：左下 10/11，整体 −45°，底盘 196pt、单键 68pt）
+
+    private var wheel: some View {
+        ZStack {
+            Image("fourwaybutton_bg")
+                .resizable()
+                .frame(width: Metric.wheel, height: Metric.wheel)
+                .opacity(slam.isReady ? 0.95 : 0.45)
+
+            // 官方图标本身朝右（`fourwaybutton_normal_top` 是右指三角），
+            // 所以每个方向靠旋转补偿到正确朝向，而不是换四张来源不可靠的图。
+            wheelButton("forward", angle: -90, dx: 0, dy: -64)
+            wheelButton("backward", angle: 90, dx: 0, dy: 64)
+            wheelButton("left", angle: 180, dx: -64, dy: 0)
+            wheelButton("right", angle: 0, dx: 64, dy: 0)
         }
+        .frame(width: Metric.wheel, height: Metric.wheel)
+        .padding(.leading, Metric.edge)
+        .padding(.bottom, Metric.edgeBottom)
     }
 
-    /// 官方是 down / up 成对：按下开始走、松手立刻停。
-    ///
-    /// 原来四个方向共用一个 `isPressed`，按「左转」时「往上走」也会被当成已按下，
-    /// 松手还会互相发 up。改成记「当前是哪个方向按着」，只允许一个。
-    private func holdButton(_ title: String, _ icon: String, _ dir: String) -> some View {
-        Image(systemName: icon)
-            .font(.system(size: 18, weight: .semibold))
-            .frame(width: 46, height: 46)
-            .background(
-                RoundedRectangle(cornerRadius: 10)
-                    .fill(Color.secondary.opacity(slam.isReady ? 0.12 : 0.06))
-            )
-            .foregroundStyle(slam.isReady ? Color.primary : Color.secondary)
-            .contentShape(Rectangle())
+    private func wheelButton(_ dir: String, angle: Double, dx: CGFloat, dy: CGFloat) -> some View {
+        let pressed = pressedDir == dir
+        let name = pressed ? "fourwaybutton_action_top" : "fourwaybutton_normal_top"
+        return Image(name)
+            .resizable()
+            .frame(width: Metric.wheelButton, height: Metric.wheelButton)
+            .rotationEffect(.degrees(angle))
+            .opacity(slam.isReady ? (pressed ? 1.0 : 0.88) : 0.35)
+            .offset(x: dx, y: dy)
+            .contentShape(Circle())
             .gesture(
                 DragGesture(minimumDistance: 0)
                     .onChanged { _ in
@@ -294,41 +315,221 @@ struct SlamView: View {
                         slam.hold(dir, down: false)
                     }
             )
-            .accessibilityLabel(title)
     }
 
-    private var scanButton: some View {
-        VStack(spacing: 4) {
-            Button {
-                slam.scan()
-            } label: {
-                Image(systemName: "camera.viewfinder")
-                    .font(.system(size: 24, weight: .semibold))
-                    .frame(width: 66, height: 66)
-                    .background(
-                        Circle().fill(Color.accentColor.opacity(slam.isReady ? 0.16 : 0.06))
-                    )
-                    .foregroundStyle(slam.isReady ? Color.accentColor : Color.secondary)
-            }
-            .buttonStyle(.plain)
-            .disabled(!slam.isReady)
-            Text("扫描打点")
-                .font(.caption2)
-                .foregroundStyle(.secondary)
+    // MARK: - 右上：电量 + 地图缩略
+
+    private var topRightColumn: some View {
+        VStack(alignment: .trailing, spacing: 6) {
+            batteryRow
+            miniMap
         }
+    }
+
+    private var batteryRow: some View {
+        HStack(spacing: 6) {
+            Text("电量")
+                .font(.system(size: 16, weight: .medium))
+            Image(batteryAsset)
+                .resizable()
+                .frame(width: 28, height: 14)
+            Text(slam.battery.map { "\($0)%" } ?? "--")
+                .font(.system(size: 14, weight: .medium))
+                .shadow(color: Self.warn, radius: 4)
+        }
+        .foregroundStyle(.white)
+        .opacity(slam.battery == nil ? 0 : 1)
+    }
+
+    private var batteryAsset: String {
+        switch slam.battery ?? 0 {
+        case 76...: return "slam_battery_100precentage"
+        case 51...: return "slam_battery_75precentage"
+        case 26...: return "slam_battery_50precentage"
+        default: return "slam_battery_25precentage"
+        }
+    }
+
+    private var miniMap: some View {
+        ZStack {
+            Image("subscreen_outline")
+                .resizable()
+                .frame(width: Metric.miniMapW, height: Metric.miniMapH)
+            if let image = slam.mapImage {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFit()
+                    .padding(6)
+                    .frame(width: Metric.miniMapW, height: Metric.miniMapH)
+            }
+        }
+        .frame(width: Metric.miniMapW, height: Metric.miniMapH)
+        .opacity(slam.mapImage == nil ? 0 : 1)
+    }
+
+    // MARK: - 左上：完成建图（保存流程未接入，先置灰）
+
+    private var finishButton: some View {
+        VStack(spacing: 2) {
+            Image("btn_save")
+                .resizable()
+                .frame(width: 72, height: 74)
+            Text("完成建图")
+                .font(.system(size: 20, weight: .medium))
+                .foregroundStyle(.white)
+                .shadow(color: Self.neon.opacity(0.8), radius: 4)
+        }
+        .opacity(0.35)
+        .accessibilityHint("保存地图的流程还没接入")
+    }
+
+    // MARK: - 左上：距上一个点
+
+    private var lastPointBadge: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("距上一个点")
+                .font(.system(size: 18))
+                .foregroundStyle(.white)
+            Text(distanceText)
+                .font(.system(size: 18, weight: .medium))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 2)
+                .background(
+                    RoundedRectangle(cornerRadius: 4)
+                        .fill(Color.black.opacity(0.55))
+                )
+        }
+        .opacity(slam.distanceFromLastWaypoint == nil ? 0 : 1)
+    }
+
+    private var distanceText: String {
+        guard let d = slam.distanceFromLastWaypoint else { return "--" }
+        return String(format: "%.0f cm", d * 100)
+    }
+
+    // MARK: - 右下：扫描打点（官方 115pt，文字 22pt）
+
+    private var scanButton: some View {
+        VStack(spacing: 2) {
+            ZStack {
+                Image("btn_scan_bg")
+                    .resizable()
+                    .frame(width: Metric.scan, height: Metric.scan)
+                Image("btn_scan_light")
+                    .resizable()
+                    .frame(width: Metric.scan, height: Metric.scan)
+                    .opacity(slam.isReady ? 0.55 : 0)
+            }
+            Text("扫描")
+                .font(.system(size: 22, weight: .medium))
+                .foregroundStyle(.white)
+                .shadow(color: Self.neon.opacity(0.8), radius: 4)
+        }
+        .opacity(slam.isReady ? 1 : 0.35)
+        .contentShape(Rectangle())
+        .onTapGesture { slam.scan() }
+    }
+
+    // MARK: - 顶部：障碍条（机器人只在按方向键期间推距离）
+
+    private var obstacleBar: some View {
+        VStack(spacing: 2) {
+            Text("距离障碍物")
+                .font(.system(size: 16))
+                .foregroundStyle(.white)
+
+            HStack(alignment: .center, spacing: 8) {
+                Image("zenbo")
+                    .resizable()
+                    .frame(width: 12, height: 19)
+
+                ZStack(alignment: .leading) {
+                    Image("safebar_outline")
+                        .resizable()
+                        .frame(width: Metric.barW, height: Metric.barH)
+                    Image(barDanger ? "safebar_strip_red" : "slam_safebar_strip")
+                        .resizable()
+                        .frame(width: barFill, height: Metric.barH - 2)
+                        .offset(x: 1)
+                    Image(barDanger ? "safebar_head_red" : "safebar_head")
+                        .resizable()
+                        .frame(width: 17, height: 31)
+                        .offset(x: max(barFill - 8, 0))
+                }
+                .frame(width: Metric.barW, height: 31)
+
+                Image("safebar_cones")
+                    .resizable()
+                    .frame(width: 28, height: 30)
+            }
+
+            HStack(spacing: 0) {
+                Text("35").font(.system(size: 14))
+                Spacer().frame(width: 34)
+                Text("60").font(.system(size: 14))
+                Spacer().frame(width: 4)
+                Text("cm").font(.system(size: 14))
+            }
+            .foregroundStyle(.white.opacity(0.7))
+            .frame(width: Metric.barW, alignment: .trailing)
+        }
+        .opacity(slam.obstacleDistance == nil ? 0 : 1)
+    }
+
+    /// 官方阈值：≤0.35 危险 / 0.35~0.6 靠近 / >0.6 安全。素材只有绿与红两套，
+    /// 中间段沿用红色（官方也是靠换图，不是染色）。
+    private var barDanger: Bool {
+        (slam.obstacleDistance ?? 9) <= 0.6
+    }
+
+    /// 0.6 米算满格。
+    private var barFill: CGFloat {
+        let d = slam.obstacleDistance ?? 0
+        let ratio = min(max(d / 0.6, 0.06), 1.0)
+        return CGFloat(ratio) * Metric.barW
+    }
+
+    // MARK: - 中央提示
+
+    private var centerHint: some View {
+        VStack(spacing: 10) {
+            Image(systemName: "square.dashed")
+                .font(.system(size: 38))
+                .foregroundStyle(Self.neon.opacity(0.35))
+            Text(slam.stage.text)
+                .font(.system(size: 15))
+                .foregroundStyle(.white.opacity(0.75))
+                .multilineTextAlignment(.center)
+            if slam.isReady && slam.mapImage == nil {
+                Text("通道已开。地图要等机器人发 sync_data_size 之后才会推过来。")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.white.opacity(0.5))
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 40)
+            }
+        }
+        .opacity(slam.isReady && slam.mapImage != nil ? 0 : 1)
     }
 
     // MARK: - 日志
 
-    private var logBar: some View {
-        ScrollView {
-            Text(slam.logText)
-                .font(.system(size: 10, design: .monospaced))
-                .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 6)
+    private var logSheet: some View {
+        NavigationStack {
+            ScrollView {
+                Text(slam.logText.isEmpty ? "暂无日志" : slam.logText)
+                    .font(.system(size: 11, design: .monospaced))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(12)
+            }
+            .navigationTitle("通道日志")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("关闭") { showLog = false }
+                }
+            }
         }
-        .frame(height: 62)
+        .presentationDetents([.medium, .large])
     }
 }
