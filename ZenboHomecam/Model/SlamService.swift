@@ -48,6 +48,32 @@ final class SlamService: ObservableObject {
         var valid = false
     }
 
+    /// 一个打点。坐标是**米**（机器人原始值），角度是度；画到图上再乘 `pose.scale`。
+    struct Waypoint: Identifiable, Equatable {
+        let id = UUID()
+        var x: Double
+        var y: Double
+        var theta: Double
+        var index: Int
+    }
+
+    /// 一张子图（对应官方 `slamremote/a/b`）。
+    /// 机器人先发 `sync_data_size:N` 给总数，再逐张发 `sync_data_from_zenbo:{json}` 按 `index` 落位。
+    /// 注意：**不能**标 `Equatable` —— 成员里有 `UIImage?`，UIImage 不是 Equatable，合成就报错。
+    struct Submap: Identifiable {
+        /// 槽位号，`Submap::` 上报时和 `sid` / `uid` 一起用
+        var index: Int
+        var sid: Int = -1
+        var uid: Int = -1
+        /// 房间名，用户命名后才有
+        var keyword: String = ""
+        /// 这张图朝哪个方向的标注值（弧度），官方默认 π/2
+        var orientation: Double = .pi / 2
+        /// 机器人推的 base64 PNG。**可能为 nil** —— 12-01 真机抓包时机器人侧 `bitmap2Base64String` 抛 NPE
+        var image: UIImage?
+        var id: Int { index }
+    }
+
     @Published private(set) var stage: Stage = .idle
     @Published private(set) var pose = Pose()
     @Published private(set) var mapImage: UIImage?
@@ -56,12 +82,30 @@ final class SlamService: ObservableObject {
     @Published var lastMessage = ""
     /// 扫描/遥控进行中（用于 UI 文案）
     @Published private(set) var scanning = false
+    /// 已打的点，按编号顺序；第一个点是起点。
+    @Published private(set) var waypoints: [Waypoint] = []
+    @Published private(set) var charging = false
+    @Published private(set) var batteryLow = false
+    @Published private(set) var compassOn = false
+    /// 机器人同步过来的子图（先 `sync_data_size` 建槽，再逐张 `sync_data_from_zenbo` 填）
+    @Published private(set) var submaps: [Submap] = []
+
+    /// 与上一个打点的直线距离（米）。位姿还没到手时返回 nil。
+    var distanceFromLastWaypoint: Double? {
+        guard let last = waypoints.last, pose.valid else { return nil }
+        let dx = pose.x - last.x
+        let dy = pose.y - last.y
+        return (dx * dx + dy * dy).squareRoot()
+    }
 
     private var link: SlamLink?
     private var session: HomecamMediaSession?
     private var api: RobotWebAPI?
     private var cusid = "LOCAL-CUSID-0001"
     private var mapImageBase64Bytes = 0
+    /// 启动流程的句柄。`stop()` 必须取消它 —— 否则那个 Task 会继续往下跑，
+    /// 把刚置成 `.idle` 的状态又改回 `.connecting` 并重新连 9256。
+    private var startTask: Task<Void, Never>?
 
     var isReady: Bool { stage == .ready }
 
@@ -69,17 +113,27 @@ final class SlamService: ObservableObject {
 
     func start(host: String, port: Int, password: String) {
         guard stage == .idle || isFailed else { return }
+        startTask?.cancel()
         stage = .starting
+        waypoints.removeAll()
+        submaps.removeAll()
+        mapImage = nil
+        pose = Pose()
+        charging = false
+        batteryLow = false
+        compassOn = false
         log("开始：host=\(host) port=\(port)")
 
-        Task { [weak self] in
-            guard let self else { return }
+        startTask = Task { [weak self] in
+            guard let self, !Task.isCancelled else { return }
             // 1. 让机器人侧起建图会话（APK 的 /slamhost，内部 startActivity）
             let client = RobotWebAPI(host: host, port: port)
             self.api = client
             _ = try? await client.login(password: password)
+            guard !Task.isCancelled else { return }
             do {
                 let r = try await client.post("/slamhost", form: ["cusid": self.cusid])
+                guard !Task.isCancelled else { return }
                 let ok = r["ok"] as? Bool ?? false
                 if !ok {
                     let msg = r["msg"] as? String ?? "机器人没接住"
@@ -89,11 +143,13 @@ final class SlamService: ObservableObject {
                 if let got = r["cusid"] as? String, !got.isEmpty { self.cusid = got }
                 self.log("会话已启动，cusid=\(self.cusid)")
             } catch {
+                guard !Task.isCancelled else { return }
                 self.fail("启动会话失败：\(error.localizedDescription)")
                 return
             }
 
             // 2. 连 9256，等机器人发 offer
+            guard !Task.isCancelled else { return }
             self.stage = .connecting
             let link = SlamLink()
             self.link = link
@@ -123,7 +179,11 @@ final class SlamService: ObservableObject {
                 Task { @MainActor in
                     guard let self else { return }
                     self.stage = .ready
-                    self.log("数据通道已开，可以开始扫描")
+                    // 机器人侧 `CallerControlFragment.java:509` 在等这条：收到才判断是不是
+                    // 首次连接，然后回 `slam_first_connect`（新图）或 `slam_restore_file`（续图）。
+                    // 不发这条，机器人会一直停在「等手机就位」，图不出来。
+                    self.session?.sendCommand("slam_restore_enable")
+                    self.log("数据通道已开，已请求复原/新建")
                 }
             }
             session.onVideoTrack = { _ in }
@@ -140,12 +200,20 @@ final class SlamService: ObservableObject {
     /// 结束建图：先让机器人退到桌面（温和收尾），再断开本地。
     func stop() {
         log("结束建图")
+        // 先取消启动流程：否则那个 Task 可能正停在某个 await 后面，
+        // 醒来后把 stage 又改回 .connecting、重新连 9256。
+        startTask?.cancel()
+        startTask = nil
         session?.close()
         session = nil
         link?.close()
         link = nil
         stage = .idle
         scanning = false
+        waypoints.removeAll()
+        submaps.removeAll()
+        mapImage = nil
+        pose = Pose()
         Task { [weak self] in
             guard let api = self?.api else { return }
             _ = try? await api.post("/slamstop", form: [:])
@@ -154,20 +222,36 @@ final class SlamService: ObservableObject {
 
     // MARK: - 手势（对应官方方向盘）
 
-    /// 按住走。官方是 down/up 成对：down 发一条、up 立刻 CANCEL。
+    /// 按住走。前进是特例：机器人侧常量表根本没有 `body_forward_event_*`，
+    /// 原厂 App 前进走的是
+    /// `data_channel_message_remote_body_move_forward` / `..._up_move_forward`
+    /// （`com.asus.robot.slamhost.Constants`，App 侧在 `CalleeControlFragment.java:1099/1107`）。
+    /// 左 / 右 / 后退才是 `body_left_event_down` 这种标准写法。
     func hold(_ dir: String, down: Bool) {
         guard isReady else { return }
-        scanning = true
-        session?.sendCommand("body_\(dir)_event_\(down ? "down" : "up")")
+        let cmd: String
+        if dir == "forward" {
+            cmd = down ? "data_channel_message_remote_body_move_forward"
+                       : "data_channel_message_remote_body_up_move_forward"
+        } else {
+            cmd = "body_\(dir)_event_\(down ? "down" : "up")"
+        }
+        session?.sendCommand(cmd)
         log("\(dir) \(down ? "按住" : "松开")")
     }
 
-    /// 打一个点（官方 `body_..._event_up` 之后的那一步）。
-    func markPoint() {
+    /// 扫描打点。官方的「扫描」键和打点是**同一个动作**（`slam_event_down`：
+    /// 停一下、关摄像头、抓关键帧），界面上只有一个键，这里保持一致。
+    /// 同时把当前位置记进 `waypoints`，用来画点和算「与上一点距离」。
+    func scan() {
         guard isReady else { return }
         session?.sendCommand("slam_event_down")
+        if pose.valid {
+            waypoints.append(Waypoint(x: pose.x, y: pose.y, theta: pose.theta,
+                                      index: waypoints.count + 1))
+        }
         lastMessage = "已打点"
-        log("打点")
+        log("扫描打点 #\(waypoints.count)")
     }
 
     /// 新房间/子图。
@@ -198,10 +282,87 @@ final class SlamService: ObservableObject {
         }
     }
 
-    /// SLAM user 通道上的所有文本都从这里过：心跳、位姿 JSON、base64 PNG、错误码。
+    /// SLAM user 通道上的所有文本都从这里过：
+    /// 心跳 / 位姿 JSON / 子图同步 / 打点同步 / 错误码。
+    /// ★ 地图同步是**四步握手**（`slamremote/DirectControlFragment:560-640`）：
+    ///   ① 机器人 `sync_data_size:N`
+    ///   ② 手机回 `sync_data_size_success`  ← 不回这条，机器人一张图都不发
+    ///   ③ 机器人逐张 `sync_data_from_zenbo:{sid,uid,index,keyword,bitmap,orientation}`
+    ///   ④ 机器人 `sync_scan_position_from_zenbo:[{"position x","position y","scale","index"}]`
+    ///      （注意字段名**带空格**，见 `slamremote/b/c.java`）
     private func handleDataText(_ text: String) {
         if text == "heartbeat" {
             session?.sendCommand("heartbeat_success")
+            return
+        }
+
+        // 下面这几条都是「机器人发来、手机原样回一条」的握手：
+        // 官方 `CalleeControlFragment.java:397~418`。漏回任何一条，
+        // 机器人那边就停在那一步不再往下走。
+        switch text {
+        case "heartbeat_check":
+            // 连上后机器人先发这条确认「你能收心跳吗」，回 enable 才开始按 500ms 发。
+            // 官方 `CalleeControlFragment.java:393`。
+            session?.sendCommand("heartbeat_enable")
+            log("回发心跳使能")
+            return
+        case "zenbo_battery_check":
+            session?.sendCommand("zenbo_battery_enable")
+            log("回发电量使能")
+            return
+        case "ERROR_CODE_MR1":
+            // 名字带 ERROR_，但它是连上后的能力探测，不是故障。
+            // 必须排在下面 hasPrefix("ERROR_") 之前，否则会被当成错误弹出来。
+            session?.sendCommand("ERROR_CODE_MR1")
+            log("回发 MR1 探测")
+            return
+        case "slam_restore_enable", "slam_first_connect", "slam_restore_file":
+            session?.sendCommand(text)
+            log("握手回发 \(text)")
+            return
+        case "compass_orientation_enable":
+            compassOn = true
+            log("指南针已启用")
+            return
+        case "status_battery_charging":
+            charging = true
+            return
+        case "status_battery_low":
+            batteryLow = true
+            return
+        case "robot_slam_error":
+            lastMessage = "机器人报告建图错误"
+            log("机器人报 robot_slam_error")
+            return
+        case "robot_slam_reconnect":
+            log("机器人要求重连")
+            return
+        default:
+            break
+        }
+
+        // ---- 地图同步四步握手（缺了这三段，链路通了也永远不出地图）----
+        if text.hasPrefix("sync_data_size:") {
+            let raw = text.dropFirst("sync_data_size:".count).trimmingCharacters(in: .whitespaces)
+            let n = Int(raw) ?? -1
+            prepareSubmapSlots(n)
+            // 必须回这条，机器人收到才继续发子图（`DirectControlFragment:586`）
+            session?.sendCommand("sync_data_size_success")
+            log("子图共 \(n) 张，已回应 sync_data_size_success")
+            return
+        }
+        if text.hasPrefix("sync_data_from_zenbo:") {
+            applySubmapJSON(String(text.dropFirst("sync_data_from_zenbo:".count)))
+            return
+        }
+        if text.hasPrefix("sync_scan_position_from_zenbo:") {
+            applyScanPositions(String(text.dropFirst("sync_scan_position_from_zenbo:".count)))
+            return
+        }
+
+        if text.hasPrefix("sync_zenbo_battery:") {
+            let v = text.replacingOccurrences(of: "sync_zenbo_battery:", with: "")
+            if let n = Int(v.trimmingCharacters(in: .whitespaces)) { battery = n }
             return
         }
         if text.hasPrefix("ERROR_") {
@@ -216,7 +377,13 @@ final class SlamService: ObservableObject {
             parsePose(text)
             return
         }
-        if text.hasPrefix("iVBOR") || (text.count > 4096 && text.hasSuffix("=")) {
+        // 地图是一条长 base64（官方 `utils/b.a(String)` 直接 Base64.decode + decodeByteArray，
+        // 没有限定格式）。PNG 一定以 `iVBOR` 开头、JPEG 以 `/9j/` 开头，两种都收。
+        if text.hasPrefix("iVBOR") || text.hasPrefix("/9j/") {
+            decodeMap(text)
+            return
+        }
+        if text.count > 4096, text.hasSuffix("=") {
             decodeMap(text)
             return
         }
@@ -228,23 +395,95 @@ final class SlamService: ObservableObject {
         guard let data = json.data(using: .utf8),
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
         var p = Pose()
-        p.x = obj["current_position_x"] as? Double ?? p.x
-        p.y = obj["current_position_y"] as? Double ?? p.y
-        p.theta = obj["current_position_theta"] as? Double ?? p.theta
-        p.scale = obj["scale_from_meter_to_pixel"] as? Double ?? 20
+        // 用 NSNumber 取值：JSONSerialization 给的是 NSNumber，
+        // 坐标正好是整数时 `as? Double` 有匹配不上的风险，一失败位置点就永远不显示。
+        if let n = obj["current_position_x"] as? NSNumber { p.x = n.doubleValue }
+        if let n = obj["current_position_y"] as? NSNumber { p.y = n.doubleValue }
+        if let n = obj["current_position_theta"] as? NSNumber { p.theta = n.doubleValue }
+        if let n = obj["scale_from_meter_to_pixel"] as? NSNumber, n.doubleValue > 0 {
+            p.scale = n.doubleValue
+        }
         p.valid = true
         pose = p
     }
 
-    private func decodeMap(_ base64: String) {
-        guard let data = Data(base64Encoded: base64, options: .ignoreUnknownCharacters),
-              let image = UIImage(data: data) else {
-            log("地图 base64 解不开（\(base64.count) 字符）")
+    // MARK: - 子图 / 打点同步（官方 `slamremote/b/d.java`、`b/c.java`）
+
+    /// ① 收到 `sync_data_size:N` 时按 N 建空槽，后面按 `index` 落位。
+    private func prepareSubmapSlots(_ n: Int) {
+        guard n >= 0 else {
+            log("sync_data_size 解析不出数字，忽略")
             return
         }
+        submaps = (0..<n).map { Submap(index: $0) }
+        if n == 0 { mapImage = nil }
+    }
+
+    /// ③ 一张子图。`bitmap` 可能为 null（机器人侧 `bitmap2Base64String` 会 NPE），
+    /// 所以**图空不算错**，只画打点就行。
+    private func applySubmapJSON(_ json: String) {
+        guard let data = json.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            log("子图 JSON 解不开（\(json.count) 字符）")
+            return
+        }
+        let index = (obj["index"] as? NSNumber)?.intValue ?? submaps.count
+        var sm = Submap(index: index)
+        if let n = obj["sid"] as? NSNumber { sm.sid = n.intValue }
+        if let n = obj["uid"] as? NSNumber { sm.uid = n.intValue }
+        if let s = obj["keyword"] as? String { sm.keyword = s }
+        if let n = obj["orientation"] as? NSNumber { sm.orientation = n.doubleValue }
+        if let b64 = obj["bitmap"] as? String, !b64.isEmpty {
+            sm.image = decodeImage(b64)
+        }
+        if let at = submaps.firstIndex(where: { $0.index == index }) {
+            submaps[at] = sm
+        } else {
+            submaps.append(sm)
+        }
+        // 界面目前还是"单图"视图，先用第一张有图的顶上
+        if mapImage == nil, let img = sm.image { mapImage = img }
+        let nameText = sm.keyword.isEmpty ? "(空)" : sm.keyword
+        let imgText = sm.image == nil ? "无" : "有"
+        log("子图 #\(index) sid=\(sm.sid) uid=\(sm.uid) 名=\(nameText) 图=\(imgText)")
+    }
+
+    /// ④ 打点数组。字段名是 `"position x"` / `"position y"`（中间有空格），不是 `position_x`。
+    private func applyScanPositions(_ json: String) {
+        guard let data = json.data(using: .utf8),
+              let arr = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
+            log("打点 JSON 解不开（\(json.count) 字符）")
+            return
+        }
+        var pts: [Waypoint] = []
+        for o in arr {
+            guard let x = (o["position x"] as? NSNumber)?.doubleValue,
+                  let y = (o["position y"] as? NSNumber)?.doubleValue else { continue }
+            let i = (o["index"] as? NSNumber)?.intValue ?? (pts.count + 1)
+            pts.append(Waypoint(x: x, y: y, theta: 0, index: i))
+        }
+        pts.sort { $0.index < $1.index }
+        waypoints = pts
+        log("同步到 \(pts.count) 个打点")
+    }
+
+    // MARK: - 图片
+
+    private func decodeImage(_ base64: String) -> UIImage? {
+        guard let data = Data(base64Encoded: base64, options: .ignoreUnknownCharacters),
+              let image = UIImage(data: data) else {
+            log("图 base64 解不开（\(base64.count) 字符）")
+            return nil
+        }
+        mapImageBase64Bytes += data.count
+        return image
+    }
+
+    /// 兜底：某些版本可能真的直接推裸 base64（不是 `sync_data_from_zenbo:` 包着的）。
+    private func decodeMap(_ base64: String) {
+        guard let image = decodeImage(base64) else { return }
         mapImage = image
-        mapImageBase64Bytes = data.count
-        log("收到地图 \(image.size.width)x\(image.size.height)（\(data.count) 字节）")
+        log("收到裸 base64 地图 \(Int(image.size.width))x\(Int(image.size.height))")
     }
 
     private func fail(_ why: String) {

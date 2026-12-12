@@ -1,0 +1,73 @@
+建图素材清单（来源：官方 APK 2.1.18，webp 已转 PNG，取最高密度版本）
+总计 56 个位图
+============================================================================
+
+[01-障碍条]
+  safebar_cones.png                          85x90  
+  safebar_head.png                           50x94  
+  safebar_head_red.png                       50x94  
+  safebar_outline.png                       336x54  
+  safebar_outline_red.png                   427x72  
+  safebar_strip_red.png                     102x52  
+  slam300line_green.png                    1920x416 
+  slam300line_red.png                      1920x416 
+  slam_safebar_strip.png                    185x52  
+  zenbo.png                                  35x56  
+
+[02-罗盘]
+  compass.png                               174x193 
+  slam_compass.png                          243x243 
+  slam_compass_hint.png                     453x453 
+  slam_compass_pointer.png                  453x453 
+  slam_compass_scale.png                    493x493 
+
+[03-扫描进度]
+  slam_scanning_head.png                     46x94  
+  slam_scanning_stripe.png                   15x32  
+  slam_scanningbox.png                     1280x110 
+  slam_scanningbox_line.png                1062x94  
+
+[04-电量]
+  slam_battery_100precentage.png             84x44  
+  slam_battery_25precentage.png              84x40  
+  slam_battery_50precentage.png              84x44  
+  slam_battery_75precentage.png              84x44  
+
+[05-按钮]
+  btn_confirm.png                           124x117 
+  btn_confirm_pressing.png                  124x117 
+  btn_confirm_selectmode_normal.png         802x106 
+  btn_confirm_selectmode_pressing.png       802x106 
+  btn_nowlocation.png                       216x220 
+  btn_nowlocation_showscandot_pressing.png  283x283 
+  btn_save.png                              145x148 
+  btn_scan_bg.png                           346x343 
+  btn_scan_light.png                        346x343 
+  btn_showscandot.png                       216x221 
+  forwaybutton_action_down.png              204x204 
+  fourwaybutton_action_left.png             204x205 
+  fourwaybutton_action_right.png            205x204 
+  fourwaybutton_action_top.png              205x205 
+  fourwaybutton_bg.png                      588x588 
+  fourwaybutton_normal_down.png             204x204 
+  fourwaybutton_normal_left.png             204x205 
+  fourwaybutton_normal_right.png            205x204 
+  fourwaybutton_normal_top.png              205x205 
+
+[06-边框与底图]
+  bg_gradient.png                          1920x1081
+  info_bg.png                                42x27  
+  info_outline.png                          330x159 
+  slam_editmap_mapbox_outline.png           434x434 
+  slam_editmap_mapbox_signboard_outline.png  159x159 
+  subscreen_outline.png                     526x387 
+  zoomingbar_bg.png                         732x59  
+
+[07-其它]
+  pic_1_5_1a_a.png                          800x448 
+  pic_1_5_1a_b.png                          800x448 
+  slam_nowlocation_center.png                94x94  
+  slam_nowlocation_dot.png                   88x88  
+  slam_showscandot_firstloaction.png         60x61  
+  slam_showscandot_loactions.png             60x60  
+  warring_signboard_bg.png                  189x81  
