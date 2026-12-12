@@ -92,6 +92,9 @@ final class SlamService: ObservableObject {
     /// 前方障碍距离（米）。机器人只在**按方向键期间**推（`isStartDetectDistance`），
     /// 松手就清零。官方阈值：≤0.35 危险 / 0.35~0.6 靠近 / >0.6 安全。
     @Published private(set) var obstacleDistance: Double?
+    /// 机器人推过来的摄像头画面（官方建图第一层就是它）。
+    /// 会话是 `didAdd stream` → `attach(video:)` 这条路径给的，Plan B 语义下一个 stream 里最多一条。
+    @Published private(set) var videoTrack: RTCVideoTrack?
 
     /// 与上一个打点的直线距离（米）。位姿还没到手时返回 nil。
     var distanceFromLastWaypoint: Double? {
@@ -189,7 +192,16 @@ final class SlamService: ObservableObject {
                     self.log("数据通道已开，已请求复原/新建")
                 }
             }
-            session.onVideoTrack = { _ in }
+            // 官方建图第一层就是机器人摄像头画面（`CalleeActivity` 里 10 处
+            // `setWebRTCCameraEnable(true)`，手机端 `CalleeControlFragment:261`
+            // 也是 `setRemoteVisible(true)`）。原来这里是个空闭包，等于收下就扔。
+            session.onVideoTrack = { [weak self] track in
+                Task { @MainActor in
+                    guard let self else { return }
+                    self.videoTrack = track
+                    self.log(track == nil ? "视频轨断开（打点时会短暂关一次摄像头）" : "已接到机器人视频轨")
+                }
+            }
 
             // 信令出站 → TCP；信令入站 ← TCP
             session.onSend = { [weak link] line in link?.send(line) }
@@ -216,6 +228,7 @@ final class SlamService: ObservableObject {
         waypoints.removeAll()
         submaps.removeAll()
         mapImage = nil
+        videoTrack = nil
         pose = Pose()
         Task { [weak self] in
             guard let api = self?.api else { return }

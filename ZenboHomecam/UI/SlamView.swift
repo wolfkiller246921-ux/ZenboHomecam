@@ -1,4 +1,5 @@
 import SwiftUI
+import WebRTC
 
 /// 建图页 —— 按 `_homecam/设计/建图界面规格书-20261212.md` 复刻官方走动界面。
 ///
@@ -102,8 +103,17 @@ struct SlamView: View {
             ZStack {
                 Color.black.ignoresSafeArea()
 
-                // ① 官方这里是摄像头画面；没有视频流时用地图大图顶上
-                mapField(geo.size)
+                // ① 官方第一层：机器人摄像头画面铺满全屏。
+                //    没接到视频轨时用地图大图顶上（否则整页只剩黑底）。
+                Group {
+                    if slam.videoTrack != nil {
+                        SlamVideoView(track: slam.videoTrack)
+                            .frame(width: geo.size.width, height: geo.size.height)
+                            .clipped()
+                    } else {
+                        mapField(geo.size)
+                    }
+                }
 
                 // ② 渐变压暗（官方第 2 层，alpha 0.7；这里稍轻一点，免得地图全黑）
                 Image("bg_gradient")
@@ -531,5 +541,40 @@ struct SlamView: View {
             }
         }
         .presentationDetents([.medium, .large])
+    }
+}
+
+/// 机器人摄像头画面。
+///
+/// `RTCMTLVideoView` 是 WebRTC 自带的 Metal 渲染视图，本身实现 `RTCVideoRenderer`，
+/// 所以 `track.add(view)` 就能出画。这里管两件事：别重复 add、拆掉时 remove。
+struct SlamVideoView: UIViewRepresentable {
+    let track: RTCVideoTrack?
+
+    final class Coordinator {
+        var attached: RTCVideoTrack?
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeUIView(context: Context) -> RTCMTLVideoView {
+        let view = RTCMTLVideoView()
+        view.videoContentMode = .scaleAspectFill
+        view.clipsToBounds = true
+        view.backgroundColor = .black
+        return view
+    }
+
+    func updateUIView(_ uiView: RTCMTLVideoView, context: Context) {
+        if context.coordinator.attached !== track {
+            context.coordinator.attached?.remove(uiView)
+            track?.add(uiView)
+            context.coordinator.attached = track
+        }
+    }
+
+    static func dismantleUIView(_ uiView: RTCMTLVideoView, coordinator: Coordinator) {
+        coordinator.attached?.remove(uiView)
+        coordinator.attached = nil
     }
 }
