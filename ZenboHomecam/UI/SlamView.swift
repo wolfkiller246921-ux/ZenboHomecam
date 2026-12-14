@@ -131,9 +131,13 @@ struct SlamView: View {
             }
             .onDisappear {
                 UIApplication.shared.isIdleTimerDisabled = false
-                setOrientation(.portrait)
-                // 页面被划走也要收干净，否则会话残留在机器人里会让遥控失效。
-                if slam.isReady { slam.stop() }
+                // 【2026-12-14】不能恢复成 .portrait —— 那会把整个 App 锁成竖屏，
+                // 看家页的横屏布局（转头摇杆只在横屏里）就出不来了。
+                setOrientation(.allButUpsideDown)
+                // 【2026-12-14】原来是 `if slam.isReady` 才收场：握手到一半退出就没人收，
+                // 机器人那边会话挂着，下一次建图/看家都起不来，得手动去收。
+                // 现在无条件 stop()，stop() 自己不依赖就绪状态。
+                slam.stop()
             }
             .sheet(item: $sheet) { kind in
                 switch kind {

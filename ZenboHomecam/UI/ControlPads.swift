@@ -81,6 +81,9 @@ struct CallScreen: View {
             model.releaseMove()
             model.releaseHead()
             Task { await robot.endCallBoost() }
+            // 【2026-12-14】原来只松手不挂断：退出看家后 RTC 会话还留在机器人身上，
+            // 下一次看家/建图都起不来，得手动去收。这里直接挂断。
+            model.disconnect()
         }
         .sheet(isPresented: $showLog) {
             NavigationStack {

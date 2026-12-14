@@ -8,8 +8,10 @@ import UIKit
 /// 2. 对 `UIWindowScene` 发 `requestGeometryUpdate`
 /// 只做第 2 步会被系统按“当前支持方向”挡回来，界面不会转。
 final class AppDelegate: NSObject, UIApplicationDelegate {
-    /// 默认竖屏（首页/看家/设置都是竖屏）；进建图页时临时改成 `.landscape`，退出改回来。
-    static var orientationLock: UIInterfaceOrientationMask = .portrait
+    /// 【2026-12-14 修】默认值原来是 `.portrait`，结果把**整个 App**都锁成了竖屏：
+    /// 看家页原本靠自由旋转进横屏（转头摇杆只在横屏布局里），一锁死就只剩半个界面，
+    /// 用户横着拿手机时方向感也跟着错乱。默认改回“允许横竖”，只有建图页临时锁横屏。
+    static var orientationLock: UIInterfaceOrientationMask = .allButUpsideDown
 
     func application(_ application: UIApplication,
                      supportedInterfaceOrientationsFor window: UIWindow?) -> UIInterfaceOrientationMask {
