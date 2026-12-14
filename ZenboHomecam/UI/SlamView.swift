@@ -22,8 +22,10 @@ struct SlamView: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var confirmStop = false
-    /// 当前按着哪个方向。四个键共用一套手势，靠它保证一次只走一个方向。
-    @State private var pressedDir: String?
+    /// 【2026-12-14】方向盘改成单摇杆：一次只按一个方向，靠它记住当前方向。
+    @State private var stickDir: String?
+    /// 摇杆头相对圆心的位移（只影响显示，限幅在盘内）。
+    @State private var stickKnob: CGSize = .zero
     @State private var showLog = false
     @State private var showCompass = false
     /// 罗盘指针当前角度（度，顺时针，0 = 正上）。确定后写进 `slam.compassAngle`。
@@ -347,56 +349,91 @@ struct SlamView: View {
         return min(Metric.finishTop, max(0, limit))
     }
 
+    /// 单摇杆：整块底盘都能拖，方向按“主轴”判定（上下 / 左右），不会出现斜着走的中间态。
+    ///
+    /// 【2026-12-14 第四次改】前面试过四键（官方那样），但：
+    /// - `.offset` 摆位 → 命中区不跟着走，只有最上面那块能响应
+    /// - `.position` 摆位 → 定位视图把容器撑大，四个键散落、和底盘对不上
+    /// - 四键各自的图标还带 45° 旋转补偿，按“正上方”实际给的是斜向观感
+    /// 现在按用户要求改成单杆：拖到哪算哪，主轴定方向，同一次拖动里换方向会先松再按。
     private func wheel(side: CGFloat) -> some View {
         let k = side / Metric.wheel
         let btn = Metric.wheelButton * k
+        let limit = side * 0.26
         return ZStack {
             Image("fourwaybutton_bg")
                 .resizable()
                 .frame(width: side, height: side)
                 .opacity(slam.isReady ? 0.95 : 0.45)
 
-            // 【2026-12-14 第三次修正】前两次都不对，根因不同：
-            //  - `.offset`：只挪画面不挪命中区，四块点击区叠在中心（表现为“只有右转好使”）
-            //  - `.position`：定位子视图会撑大 ZStack，坐标原点跟着偏（表现为“位置乱七八糟、和底盘对不上”）
-            // 现在用**对齐框**：每个键贴在自己那一端的边缘。这正好等于官方几何——
-            // 键中心距盘心 = (盘径 − 键宽)/2，196/68 时正好等于官方的 64。
-            wheelButton("forward", angle: -90, side: btn)
-                .frame(width: side, height: side, alignment: .top)
-            wheelButton("backward", angle: 90, side: btn)
-                .frame(width: side, height: side, alignment: .bottom)
-            wheelButton("left", angle: 180, side: btn)
-                .frame(width: side, height: side, alignment: .leading)
-            wheelButton("right", angle: 0, side: btn)
-                .frame(width: side, height: side, alignment: .trailing)
+            // 四个箭头只是指示牌，不接收点击（手势挂在下层整块盘上）。
+            // 【2026-12-14】素材里的箭头**本身画的是右上 45°**（官方靠外层容器整体 −45° 转正），
+            // 所以这里每个都要再补一个 −45°：上 −45 / 右 +45 / 下 +135 / 左 −135。
+            // 之前按“素材朝右”补偿，结果四个箭头全是斜的 —— 这也是“看着像斜着走”的来源。
+            arrowIcon(-45, size: btn).frame(width: side, height: side, alignment: .top)
+            arrowIcon(135, size: btn).frame(width: side, height: side, alignment: .bottom)
+            arrowIcon(-135, size: btn).frame(width: side, height: side, alignment: .leading)
+            arrowIcon(45, size: btn).frame(width: side, height: side, alignment: .trailing)
+
+            // 摇杆头
+            Circle()
+                .fill(Color(red: 0, green: 0.76, blue: 0.88).opacity(0.92))
+                .frame(width: side * 0.32, height: side * 0.32)
+                .overlay(
+                    Image(systemName: "circle.grid.cross")
+                        .font(.system(size: side * 0.11, weight: .bold))
+                        .foregroundStyle(.white.opacity(0.92))
+                )
+                .offset(stickKnob)
+                .shadow(color: .black.opacity(0.45), radius: 6, y: 2)
+                .allowsHitTesting(false)
         }
         .frame(width: side, height: side)
+        .contentShape(Circle())
+        .gesture(stickGesture(limit: limit))
         .padding(.leading, Metric.edge)
         .padding(.bottom, Metric.edgeBottom)
     }
 
-    private func wheelButton(_ dir: String, angle: Double, side: CGFloat) -> some View {
-        let pressed = pressedDir == dir
-        let name = pressed ? "fourwaybutton_action_top" : "fourwaybutton_normal_top"
-        return Image(name)
+    private func arrowIcon(_ angle: Double, size: CGFloat) -> some View {
+        Image("fourwaybutton_normal_top")
             .resizable()
-            .frame(width: side, height: side)
+            .frame(width: size, height: size)
             .rotationEffect(.degrees(angle))
-            .opacity(slam.isReady ? (pressed ? 1.0 : 0.88) : 0.35)
-            .contentShape(Circle())
-            .gesture(
-                DragGesture(minimumDistance: 0)
-                    .onChanged { _ in
-                        guard pressedDir == nil else { return }
-                        pressedDir = dir
-                        slam.hold(dir, down: true)
-                    }
-                    .onEnded { _ in
-                        guard pressedDir == dir else { return }
-                        pressedDir = nil
-                        slam.hold(dir, down: false)
-                    }
-            )
+            .opacity(slam.isReady ? 0.85 : 0.3)
+            .allowsHitTesting(false)
+    }
+
+    private func stickGesture(limit: CGFloat) -> some Gesture {
+        DragGesture(minimumDistance: 0)
+            .onChanged { value in
+                let t = value.translation
+                let d = sqrt(t.width * t.width + t.height * t.height)
+                let clamped = min(d, limit)
+                let a = atan2(t.height, t.width)
+                stickKnob = CGSize(width: cos(a) * clamped, height: sin(a) * clamped)
+
+                let dir = stickDirection(t, deadzone: limit * 0.32)
+                guard dir != stickDir else { return }
+                if let old = stickDir { slam.hold(old, down: false) }
+                if let new = dir { slam.hold(new, down: true) }
+                stickDir = dir
+            }
+            .onEnded { _ in
+                if let old = stickDir { slam.hold(old, down: false) }
+                stickDir = nil
+                withAnimation(.easeOut(duration: 0.12)) { stickKnob = .zero }
+            }
+    }
+
+    /// 主轴判定：横向位移更大就判左右，否则判前后。斜拖也只出一种命令。
+    private func stickDirection(_ t: CGSize, deadzone: CGFloat) -> String? {
+        let d = sqrt(t.width * t.width + t.height * t.height)
+        guard d >= deadzone else { return nil }
+        if abs(t.width) > abs(t.height) {
+            return t.width > 0 ? "right" : "left"
+        }
+        return t.height > 0 ? "backward" : "forward"
     }
 
     // MARK: - 强制横屏
