@@ -119,6 +119,15 @@ final class SlamService: ObservableObject {
         var note: String
     }
 
+    /// 标注完成后的自检结果。
+    /// 搬回家自己调试时，这是唯一能确认「房间名真的进库了、`goTo("客厅")` 才可能成功」的手段，
+    /// 不用再让人盯着机器人日志。
+    struct RoomCheck: Equatable {
+        var count: Int
+        var names: [String]
+        var planCount: Int
+    }
+
     @Published var activeAlert: SlamAlert?
     /// 原地转圈阶段的扫描进度 0…1（机器人推 `isUpdateKeyFrameProgress`）
     @Published private(set) var scanProgress: Double?
@@ -174,6 +183,49 @@ final class SlamService: ObservableObject {
         let tail = info.staleOnly ? "（只有 \(info.files) 个残留文件，无房间记录）" : ""
         log("探测结果：hasMap=\(info.hasMap) 标注库=\(info.labelCount) 规划库=\(info.planningCount)\(tail)")
         return info
+    }
+
+    /// 读机器人上的房间（走框架 AIDL，不是 content provider —— provider 有调用方白名单）。
+    /// 房间名是 `RoomInfo.keyword`。
+    /// 与 `probeHasMap` 不同，这里**不要求**先起建图会话，随时可查。
+    func checkRooms(host: String, port: Int, password: String) async -> RoomCheck? {
+        let client = RobotWebAPI(host: host, port: port)
+        _ = try? await client.login(password: password)
+        guard let r = try? await client.get("/apirooms"), (r["ok"] as? Bool) == true else {
+            log("读房间失败：/apirooms 无响应或 ok=false")
+            return nil
+        }
+        var names: [String] = []
+        if let rows = r["rooms"] as? [[String: Any]] {
+            for row in rows {
+                let raw = (row["keyword"] as? String) ?? (row["name"] as? String) ?? ""
+                let name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                names.append(name.isEmpty ? "（无名）" : name)
+            }
+        }
+        let count = (r["count"] as? NSNumber)?.intValue ?? names.count
+        var plan = 0
+        if let h = try? await client.get("/slamhasmap") {
+            plan = (h["planningCount"] as? NSNumber)?.intValue ?? 0
+        }
+        let list = names.isEmpty ? "" : "（\(names.joined(separator: "、"))）"
+        log("房间检查：标注库 \(count) 个、规划库 \(plan) 个\(list)")
+        return RoomCheck(count: count, names: names, planCount: plan)
+    }
+
+    /// 把「标注库」同步进「规划库」—— `goTo(房间名)` 读的是规划库。
+    /// 时机：机器人在标注界面点完「确认完成并储存标记」之后。
+    func syncRooms(host: String, port: Int, password: String) async -> RoomCheck? {
+        let client = RobotWebAPI(host: host, port: port)
+        _ = try? await client.login(password: password)
+        if let r = try? await client.post("/maprescan", form: [:]) {
+            let ok = (r["ok"] as? Bool) == true
+            let detail = (r["msg"] as? String) ?? ""
+            log(ok ? "同步标注 → 规划库：已触发" : "同步标注 → 规划库：失败 \(detail)")
+        } else {
+            log("同步标注 → 规划库：请求失败")
+        }
+        return await checkRooms(host: host, port: port, password: password)
     }
 
     func start(host: String, port: Int, password: String) {

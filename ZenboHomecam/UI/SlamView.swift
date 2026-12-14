@@ -38,6 +38,9 @@ struct SlamView: View {
     /// 保存流程：输入名字 → slam.saveMap() → 显示结果
     @State private var roomName = ""
     @State private var saveResult: String?
+    /// 保存后「标注做完了没」的自检结果（读机器人房间库）
+    @State private var roomCheck: SlamService.RoomCheck?
+    @State private var checkingRooms = false
     /// 罗盘指针当前角度（度，顺时针，0 = 正上）。确定后写进 `slam.compassAngle`。
     @State private var compassDrag: Double = 0
     /// 正在问机器人"有没有图"
@@ -554,6 +557,29 @@ struct SlamView: View {
         .accessibilityHint("输入房间名后保存；机器人会写库并跳地图优化")
     }
 
+    private func roomSummary(_ rc: SlamService.RoomCheck) -> String {
+        if rc.count == 0 {
+            return "机器人上还没有房间（标注库 0 个）。标注没做完，或者标注时没点「确认完成并储存标记」。"
+        }
+        let list = rc.names.prefix(8).joined(separator: "、")
+        let more = rc.names.count > 8 ? " 等 \(rc.names.count) 个" : ""
+        return "标注库 \(rc.count) 个：\(list)\(more)；规划库 \(rc.planCount) 个。"
+    }
+
+    private func runRoomCheck(sync: Bool) {
+        checkingRooms = true
+        let host = robot.host
+        let port = robot.port
+        let pwd = robot.password
+        Task { @MainActor in
+            let rc = sync
+                ? await slam.syncRooms(host: host, port: port, password: pwd)
+                : await slam.checkRooms(host: host, port: port, password: pwd)
+            roomCheck = rc
+            checkingRooms = false
+        }
+    }
+
     private var saveSheet: some View {
         NavigationStack {
             Form {
@@ -565,6 +591,31 @@ struct SlamView: View {
                         Text("接下来机器人会自己去「地图优化」。优化完还要在机器人自己的屏幕上做校正、标房间、标门，那张图才能真正用来导航。")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
+                    }
+                    // 【2026-12-14】标注做完后的自检。搬回家自己调试时，没人帮着看日志，
+                    // 这两步就是判断「goTo("客厅") 到底能不能用」的唯一办法。
+                    Section("在机器人屏幕上标完之后，回这里检查") {
+                        if let rc = roomCheck {
+                            Text(roomSummary(rc))
+                                .font(.callout)
+                            if rc.count > 0 && rc.planCount == 0 {
+                                Text("标注库有、规划库还没有。点下面「同步到规划库」，否则 goTo(\"房间名\") 认不出来。")
+                                    .font(.footnote)
+                                    .foregroundStyle(.secondary)
+                            }
+                        } else {
+                            Text("房间名存在机器人的「标注库」，导航读的是「规划库」，中间要同步一次。")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+                        Button(checkingRooms ? "检查中…" : "检查机器人上的房间") {
+                            runRoomCheck(sync: false)
+                        }
+                        .disabled(checkingRooms)
+                        Button("同步标注 → 规划库") {
+                            runRoomCheck(sync: true)
+                        }
+                        .disabled(checkingRooms || (roomCheck?.count ?? 0) == 0)
                     }
                 } else {
                     Section("给这次扫的地图起个名字") {
