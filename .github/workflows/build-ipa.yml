@@ -177,10 +177,18 @@ jobs:
           file "${STAGE}/Payload/ZenboHomecam.app/ZenboHomecam" || true
           codesign -dv "${STAGE}/Payload/ZenboHomecam.app" 2>&1 || true
 
-          rm -f "${GITHUB_WORKSPACE}/ZenboHomecam-unsigned.ipa"
-          ditto -c -k --norsrc --keepParent "${STAGE}/Payload" "${GITHUB_WORKSPACE}/ZenboHomecam-unsigned.ipa"
-          test -s "${GITHUB_WORKSPACE}/ZenboHomecam-unsigned.ipa"
-          listing="$(unzip -l "${GITHUB_WORKSPACE}/ZenboHomecam-unsigned.ipa")"
+          # 【2026-12-14】产物名带上版本：以前永远叫 ZenboHomecam-unsigned.ipa，
+          # 下载下来根本分不出是哪一版（而且 App 里曾经一律显示 0.6.9）。
+          VER="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "${APP}/Info.plist")"
+          BUILD="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "${APP}/Info.plist")"
+          IPANAME="ZenboHomecam-${VER}-${BUILD}-unsigned.ipa"
+          echo "IPA_NAME=${IPANAME}" >> "${GITHUB_ENV}"
+          echo "PACKAGING ${IPANAME}"
+
+          rm -f "${GITHUB_WORKSPACE}/${IPANAME}"
+          ditto -c -k --norsrc --keepParent "${STAGE}/Payload" "${GITHUB_WORKSPACE}/${IPANAME}"
+          test -s "${GITHUB_WORKSPACE}/${IPANAME}"
+          listing="$(unzip -l "${GITHUB_WORKSPACE}/${IPANAME}")"
           printf '%s\n' "${listing}" | awk 'NR<=60 {print}'
           case "${listing}" in
             *'Payload/ZenboHomecam.app/Info.plist'*) ;;
@@ -190,18 +198,19 @@ jobs:
             *'Payload/ZenboHomecam.app/ZenboHomecam'*) ;;
             *) echo "IPA is missing Payload/ZenboHomecam.app/ZenboHomecam" >&2; exit 1 ;;
           esac
-          ls -lh "${GITHUB_WORKSPACE}/ZenboHomecam-unsigned.ipa"
+          ls -lh "${GITHUB_WORKSPACE}/${IPANAME}"
           {
-            echo "## ZenboHomecam-unsigned.ipa"
+            echo "## ${IPANAME}"
             echo "未签名的 \`Payload/ZenboHomecam.app\`。用 AltStore 安装，它会用 iPhone 上的 Apple ID 重签。"
             echo ""
-            echo "- Size: $(du -h ZenboHomecam-unsigned.ipa | awk '{print $1}')"
+            echo "- 版本: ${VER} (${BUILD})"
+            echo "- Size: $(du -h "${GITHUB_WORKSPACE}/${IPANAME}" | awk '{print $1}')"
           } >> "${GITHUB_STEP_SUMMARY}"
 
       - name: Upload unsigned IPA
         uses: actions/upload-artifact@v4
         with:
-          name: ZenboHomecam-unsigned.ipa
-          path: ZenboHomecam-unsigned.ipa
+          name: ${{ env.IPA_NAME }}
+          path: ${{ env.IPA_NAME }}
           retention-days: 14
           if-no-files-found: error
