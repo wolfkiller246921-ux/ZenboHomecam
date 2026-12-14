@@ -81,9 +81,13 @@ struct CallScreen: View {
             model.releaseMove()
             model.releaseHead()
             Task { await robot.endCallBoost() }
-            // 【2026-12-14】原来只松手不挂断：退出看家后 RTC 会话还留在机器人身上，
-            // 下一次看家/建图都起不来，得手动去收。这里直接挂断。
-            model.disconnect()
+            // 【2026-12-14 第二次修正】这里上一版写的是 `model.disconnect()`，错在那个函数
+            // 会把**整条假云端连接**也掐掉（phase → .idle）。表现就是：挂断后看家页显示
+            // 「未连接」，必须进详情手动点一次「连接」才能再用。
+            // 正确做法是只结束这一通通话、保留云端会话 —— `hangup()` 正好做这件事
+            // （发 hangup、关媒体、stage → .idle，phase 回到 .authenticated）。
+            // 已经手动挂断过就不重复发：机器人刚挂断后会短暂把来电方当忙线。
+            if model.isInCall { model.hangup() }
         }
         .sheet(isPresented: $showLog) {
             NavigationStack {
@@ -201,6 +205,20 @@ struct CallScreen: View {
 
     // MARK: - Sticks
 
+    /// 【2026-12-14】屏幕左右 ↔ 机器人左右
+    ///
+    /// 真机反馈：拖左机器人往右、拖右机器人往左，**横屏竖屏都一样**，所以不是
+    /// 横竖屏旋转造成的错觉。原因是对照官方源码后发现，命令名本身是「机器人自己
+    /// 那一侧」（`body_left_event_down` / `head_left_event_down`），与用户盯着画面
+    /// 时的左右正好相反。
+    ///
+    /// 统一在**这一处**取反，机身与转头两个摇杆共用；要回退把常量改 false 即可。
+    private let flipHorizontal = true
+
+    private func robotAxis(_ v: CGVector) -> CGVector {
+        flipHorizontal ? CGVector(dx: -v.dx, dy: v.dy) : v
+    }
+
     private func moveStick(size: CGFloat) -> some View {
         JoystickPad(size: size, centerIcon: "arrow.up.and.down.and.arrow.left.and.right",
                     onVector: { vector in handleMove(vector) },
@@ -224,7 +242,9 @@ struct CallScreen: View {
         }
     }
 
-    private func handleMove(_ vector: CGVector) {
+    private func handleMove(_ raw: CGVector) {
+        // 屏幕坐标 → 机器人坐标（水平取反，见 robotAxis）
+        let vector = robotAxis(raw)
         guard let command = moveCommand(vector) else {
             endMove()
             return
@@ -243,7 +263,8 @@ struct CallScreen: View {
         model.releaseMove()
     }
 
-    private func handleHead(_ vector: CGVector) {
+    private func handleHead(_ raw: CGVector) {
+        let vector = robotAxis(raw)
         let magnitude = sqrt(vector.dx * vector.dx + vector.dy * vector.dy)
         guard magnitude > 0.25 else {
             endHead()
