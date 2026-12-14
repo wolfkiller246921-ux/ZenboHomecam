@@ -350,31 +350,32 @@ struct SlamView: View {
     private func wheel(side: CGFloat) -> some View {
         let k = side / Metric.wheel
         let btn = Metric.wheelButton * k
-        let off = 64 * k
-        let c = side / 2
         return ZStack {
             Image("fourwaybutton_bg")
                 .resizable()
                 .frame(width: side, height: side)
                 .opacity(slam.isReady ? 0.95 : 0.45)
 
-            // 【2026-12-14 修】原来用 `.offset` 摆四个键，结果**命中区留在原地**：
-            // 四块的点击区域全叠在中心，ZStack 最上面的「右转」抢走所有点击，
-            // 表现就是「只有右转好使、还不在右的位置」。
-            // 改用 `.position` 走真正的布局，命中区跟着走。
-            // 官方图标本身朝右（`fourwaybutton_normal_top` 是右指三角），
-            // 所以每个方向靠旋转补偿到正确朝向，而不是换四张来源不可靠的图。
-            wheelButton("forward", angle: -90, at: CGPoint(x: c, y: c - off), side: btn)
-            wheelButton("backward", angle: 90, at: CGPoint(x: c, y: c + off), side: btn)
-            wheelButton("left", angle: 180, at: CGPoint(x: c - off, y: c), side: btn)
-            wheelButton("right", angle: 0, at: CGPoint(x: c + off, y: c), side: btn)
+            // 【2026-12-14 第三次修正】前两次都不对，根因不同：
+            //  - `.offset`：只挪画面不挪命中区，四块点击区叠在中心（表现为“只有右转好使”）
+            //  - `.position`：定位子视图会撑大 ZStack，坐标原点跟着偏（表现为“位置乱七八糟、和底盘对不上”）
+            // 现在用**对齐框**：每个键贴在自己那一端的边缘。这正好等于官方几何——
+            // 键中心距盘心 = (盘径 − 键宽)/2，196/68 时正好等于官方的 64。
+            wheelButton("forward", angle: -90, side: btn)
+                .frame(width: side, height: side, alignment: .top)
+            wheelButton("backward", angle: 90, side: btn)
+                .frame(width: side, height: side, alignment: .bottom)
+            wheelButton("left", angle: 180, side: btn)
+                .frame(width: side, height: side, alignment: .leading)
+            wheelButton("right", angle: 0, side: btn)
+                .frame(width: side, height: side, alignment: .trailing)
         }
         .frame(width: side, height: side)
         .padding(.leading, Metric.edge)
         .padding(.bottom, Metric.edgeBottom)
     }
 
-    private func wheelButton(_ dir: String, angle: Double, at point: CGPoint, side: CGFloat) -> some View {
+    private func wheelButton(_ dir: String, angle: Double, side: CGFloat) -> some View {
         let pressed = pressedDir == dir
         let name = pressed ? "fourwaybutton_action_top" : "fourwaybutton_normal_top"
         return Image(name)
@@ -383,7 +384,6 @@ struct SlamView: View {
             .rotationEffect(.degrees(angle))
             .opacity(slam.isReady ? (pressed ? 1.0 : 0.88) : 0.35)
             .contentShape(Circle())
-            .position(x: point.x, y: point.y)
             .gesture(
                 DragGesture(minimumDistance: 0)
                     .onChanged { _ in
