@@ -96,6 +96,8 @@ struct SlamView: View {
                     .accessibilityLabel("日志")
                 }
             }
+            // 【2026-12-14】横屏时底部的「更多」标签栏很占位置且极易误触，建图页里隐藏它。
+            .toolbar(.hidden, for: .tabBar)
             .alert("结束建图？", isPresented: $confirmStop) {
                 Button("结束", role: .destructive) {
                     slam.stop()
@@ -349,25 +351,30 @@ struct SlamView: View {
         let k = side / Metric.wheel
         let btn = Metric.wheelButton * k
         let off = 64 * k
+        let c = side / 2
         return ZStack {
             Image("fourwaybutton_bg")
                 .resizable()
                 .frame(width: side, height: side)
                 .opacity(slam.isReady ? 0.95 : 0.45)
 
+            // 【2026-12-14 修】原来用 `.offset` 摆四个键，结果**命中区留在原地**：
+            // 四块的点击区域全叠在中心，ZStack 最上面的「右转」抢走所有点击，
+            // 表现就是「只有右转好使、还不在右的位置」。
+            // 改用 `.position` 走真正的布局，命中区跟着走。
             // 官方图标本身朝右（`fourwaybutton_normal_top` 是右指三角），
             // 所以每个方向靠旋转补偿到正确朝向，而不是换四张来源不可靠的图。
-            wheelButton("forward", angle: -90, dx: 0, dy: -off, side: btn)
-            wheelButton("backward", angle: 90, dx: 0, dy: off, side: btn)
-            wheelButton("left", angle: 180, dx: -off, dy: 0, side: btn)
-            wheelButton("right", angle: 0, dx: off, dy: 0, side: btn)
+            wheelButton("forward", angle: -90, at: CGPoint(x: c, y: c - off), side: btn)
+            wheelButton("backward", angle: 90, at: CGPoint(x: c, y: c + off), side: btn)
+            wheelButton("left", angle: 180, at: CGPoint(x: c - off, y: c), side: btn)
+            wheelButton("right", angle: 0, at: CGPoint(x: c + off, y: c), side: btn)
         }
         .frame(width: side, height: side)
         .padding(.leading, Metric.edge)
         .padding(.bottom, Metric.edgeBottom)
     }
 
-    private func wheelButton(_ dir: String, angle: Double, dx: CGFloat, dy: CGFloat, side: CGFloat) -> some View {
+    private func wheelButton(_ dir: String, angle: Double, at point: CGPoint, side: CGFloat) -> some View {
         let pressed = pressedDir == dir
         let name = pressed ? "fourwaybutton_action_top" : "fourwaybutton_normal_top"
         return Image(name)
@@ -375,8 +382,8 @@ struct SlamView: View {
             .frame(width: side, height: side)
             .rotationEffect(.degrees(angle))
             .opacity(slam.isReady ? (pressed ? 1.0 : 0.88) : 0.35)
-            .offset(x: dx, y: dy)
             .contentShape(Circle())
+            .position(x: point.x, y: point.y)
             .gesture(
                 DragGesture(minimumDistance: 0)
                     .onChanged { _ in
@@ -395,8 +402,14 @@ struct SlamView: View {
     // MARK: - 强制横屏
 
     /// 两步都要做：先改 AppDelegate 报告的可用方向，再让 windowScene 真正转过去。
+    /// 再补一次延迟重试：页面刚压栈时偶尔第一次请求会被系统丢掉（尤其是从标签栏里推开的情况）。
     private func setOrientation(_ mask: UIInterfaceOrientationMask) {
         AppDelegate.orientationLock = mask
+        requestGeometry(mask)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { requestGeometry(mask) }
+    }
+
+    private func requestGeometry(_ mask: UIInterfaceOrientationMask) {
         guard let scene = UIApplication.shared.connectedScenes
             .compactMap({ $0 as? UIWindowScene })
             .first else { return }
