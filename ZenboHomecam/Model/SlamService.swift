@@ -278,11 +278,13 @@ final class SlamService: ObservableObject {
         // 醒来后把 stage 又改回 .connecting、重新连 9256。
         startTask?.cancel()
         startTask = nil
+        // 先把状态落下，再关链路：否则 `link.close()` 触发的 `.idle` 会被
+        // 上面的断线判断误判成“意外断开”。
+        stage = .idle
         session?.close()
         session = nil
         link?.close()
         link = nil
-        stage = .idle
         scanning = false
         waypoints.removeAll()
         submaps.removeAll()
@@ -367,7 +369,12 @@ final class SlamService: ObservableObject {
         case .failed(let why):
             if stage != .ready { fail(why) }
         case .idle:
-            break
+            // 【2026-12-14】TCP 被对端关掉时 SlamLink 落 `.idle`。
+            // 以前这里直接 break，界面就永远停在「已就绪」，看着像还连着。
+            // 12-14 11:32:41 那次（疑似手机自动锁屏被系统掐断）就是这样骗了人一分钟。
+            if stage == .ready {
+                fail("与机器人的连接断开了（机器人侧会话可能已结束）")
+            }
         }
     }
 

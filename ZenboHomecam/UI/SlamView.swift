@@ -1,5 +1,6 @@
 import SwiftUI
 import WebRTC
+import UIKit
 
 /// 建图页 —— 按 `_homecam/设计/建图界面规格书-20261212.md` 复刻官方走动界面。
 ///
@@ -105,7 +106,15 @@ struct SlamView: View {
                 // 官方建图会话一 onCreate 就清 `/sdcard/.slammap`，中途退出＝旧图已删、新图未存。
                 Text("结束后机器人会回到桌面。注意：建图一进入就会清空机器人上的旧地图，中途退出不会保留这次扫的内容。")
             }
+            .onAppear {
+                // 【2026-12-14】建图期间不许自动锁屏。
+                // 实测 11:32:41 那次 `NWError 53 - Software caused connection abort`，
+                // 现象与「iPhone 自动锁屏 → App 被挂起 → 系统收回 socket」完全吻合；
+                // 一旦挂起，机器人侧 20 秒后 `startReConnectTimeOut`，会话直接收摊。
+                UIApplication.shared.isIdleTimerDisabled = true
+            }
             .onDisappear {
+                UIApplication.shared.isIdleTimerDisabled = false
                 // 页面被划走也要收干净，否则会话残留在机器人里会让遥控失效。
                 if slam.isReady { slam.stop() }
             }

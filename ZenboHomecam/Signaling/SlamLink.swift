@@ -41,8 +41,25 @@ final class SlamLink {
 
     // MARK: - 连接
 
-    func connect(host: String, port: UInt16 = 9256) {
+    /// 重试参数：机器人侧的 9256 是 `CalleeActivity` 起来之后才 `bind()` 的，
+    /// 「点了开始就立刻连」会撞上 `Connection refused`（实测 11:33:08：我们 08 秒连，它 09.4 秒才 bind）。
+    /// 所以这里允许补试几次，默认 12 次 × 0.5 秒 = 最多等 6 秒。
+    private var retryRemaining = 0
+    private var retryHost = ""
+    private var retryPort: UInt16 = 9256
+    private var retryScheduled = false
+    private var closedByUser = false
+
+    func connect(host: String, port: UInt16 = 9256, retries: Int = 12) {
         close()
+        closedByUser = false
+        retryHost = host
+        retryPort = port
+        retryRemaining = max(0, retries)
+        dial(host: host, port: port)
+    }
+
+    private func dial(host: String, port: UInt16) {
         // 【2026-12-11 修正】`NWEndpoint.Port(rawValue:)` **是**可失败的（CI 报错原文：
         // "value of optional type 'NWEndpoint.Port?' must be unwrapped"）。
         // 上一版我误判成非可选、把 guard 去掉，结果编译挂在同一条上。
@@ -50,8 +67,9 @@ final class SlamLink {
             state = .failed("端口 \(port) 不合法")
             return
         }
+        retryScheduled = false
         state = .connecting
-        onLog?("连 \(host):\(port)")
+        onLog?("连 \(host):\(port)" + (retryRemaining > 0 ? "（可重试 \(retryRemaining) 次）" : ""))
         let conn = NWConnection(
             to: .hostPort(host: NWEndpoint.Host(host), port: nwPort),
             using: .tcp
@@ -65,15 +83,19 @@ final class SlamLink {
             switch newState {
             case .ready:
                 self.onLog?("TCP 已连上")
+                self.retryRemaining = 0
                 self.state = .ready
                 self.receiveLoop()
             case .failed(let error):
                 self.onLog?("TCP 失败：\(error.localizedDescription)")
-                self.state = .failed(error.localizedDescription)
+                self.scheduleRetry(finalState: .failed(error.localizedDescription))
             case .cancelled:
                 if self.state == .ready { self.state = .idle }
             case .waiting(let error):
+                // 端口没开时 iOS 报的是 `.waiting`（POSIX 61 Connection refused），不是 `.failed`，
+                // 所以两个分支都要接。
                 self.onLog?("TCP 等待：\(error.localizedDescription)")
+                self.scheduleRetry(finalState: nil)
             default:
                 break
             }
@@ -81,7 +103,33 @@ final class SlamLink {
         conn.start(queue: queue)
     }
 
+    /// 还有次数就 0.5 秒后重拨；没次数了才落最终状态（这样上层不会在重试期间误判失败）。
+    private func scheduleRetry(finalState: State?) {
+        guard !closedByUser else { return }
+        guard !retryScheduled else {
+            if let finalState { state = finalState }
+            return
+        }
+        guard retryRemaining > 0 else {
+            if let finalState { state = finalState }
+            return
+        }
+        retryScheduled = true
+        retryRemaining -= 1
+        onLog?("端口还没开，0.5 秒后重试（剩 \(retryRemaining) 次）")
+        connection?.stateUpdateHandler = nil
+        connection?.cancel()
+        connection = nil
+        queue.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+            guard let self, !self.closedByUser else { return }
+            self.dial(host: self.retryHost, port: self.retryPort)
+        }
+    }
+
     func close() {
+        closedByUser = true
+        retryScheduled = false
+        retryRemaining = 0
         connection?.stateUpdateHandler = nil
         connection?.cancel()
         connection = nil
