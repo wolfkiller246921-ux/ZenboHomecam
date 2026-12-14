@@ -336,6 +336,61 @@ final class SlamService: ObservableObject {
         log("扫描打点 #\(waypoints.count)")
     }
 
+    /// 【2026-12-14】保存地图。
+    ///
+    /// 官方做法（`slamremote/DirectControlFragment:2184`）：把「子图编号 + 名字 + 朝向」打包成
+    /// `Submap::[{"sid","uid","keyword","orientation"}]` 发到通道上，机器人 `syncSubmap()` 成功后
+    /// **写库并跳 `ScanActivity`** 做地图优化。注意 `b/e.java` 里就这四个字段，没有 index/bitmap。
+    ///
+    /// 两个已知约束：
+    /// 1. **没有回执**——只能靠机器人日志的 `syncSubmap success/fail` 判断，手机这边看不到。
+    /// 2. 官方自己也发**两次**（间隔 3 秒），官方代码里是个 `CountDownTimer(3000,1500)`；
+    ///    这里照做，用重发兜底。
+    ///
+    /// 返回值是给界面显示的提示语。
+    @discardableResult
+    func saveMap(keyword: String) -> String {
+        guard isReady else { return "会话没就绪，先连上再保存" }
+        let name = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return "名字不能为空" }
+
+        let rows = submaps.filter { $0.sid >= 0 && $0.uid >= 0 }
+        guard !rows.isEmpty else { return "机器人还没同步子图编号（先走两步再保存）" }
+
+        let payload: [[String: Any]] = rows.map { sm in
+            [
+                "sid": sm.sid,
+                "uid": sm.uid,
+                "keyword": name,
+                "orientation": Self.officialOrientation(compassAngle),
+            ]
+        }
+        guard let data = try? JSONSerialization.data(withJSONObject: payload),
+              let json = String(data: data, encoding: .utf8) else {
+            return "打包失败"
+        }
+        let line = "Submap::" + json
+        session?.sendCommand(line)
+        log("保存：已发送（\(rows.count) 张子图，名字=\(name)）")
+        log("保存负载 \(line)")
+
+        Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            guard let self, self.isReady else { return }
+            self.session?.sendCommand(line)
+            self.log("保存：已重发一次（官方同样重发，因为没回执）")
+        }
+        return "已发送保存请求（\(rows.count) 张子图 → \(name)）。机器人会写库并自己去地图优化，手机这边看不到回执。"
+    }
+
+    /// 度 → 官方那个弧度值：`((360 - (度 - 90)) % 360) / 360 * 2π`
+    /// 出自 `MapDisplayActivity.G()`；我们罗盘默认 0°，算出来正好是 π/2，和官方默认一致。
+    static func officialOrientation(_ deg: Double) -> Double {
+        var d = (360 - (deg - 90)).truncatingRemainder(dividingBy: 360)
+        if d < 0 { d += 360 }
+        return d / 360 * 2 * .pi
+    }
+
     /// 新房间/子图。
     func newRoom() {
         guard isReady else { return }

@@ -26,8 +26,18 @@ struct SlamView: View {
     @State private var stickDir: String?
     /// 摇杆头相对圆心的位移（只影响显示，限幅在盘内）。
     @State private var stickKnob: CGSize = .zero
-    @State private var showLog = false
+    /// 【2026-12-14】只留一个弹窗入口：两个 `.sheet(isPresented:)` 挂在同一个 view 上时，
+    /// 实测只有一个会生效（另一个点了没反应）。改成枚举驱动单一 `.sheet(item:)`。
+    @State private var sheet: SheetKind?
+
+    enum SheetKind: String, Identifiable {
+        case log, save
+        var id: String { rawValue }
+    }
     @State private var showCompass = false
+    /// 保存流程：输入名字 → slam.saveMap() → 显示结果
+    @State private var roomName = ""
+    @State private var saveResult: String?
     /// 罗盘指针当前角度（度，顺时针，0 = 正上）。确定后写进 `slam.compassAngle`。
     @State private var compassDrag: Double = 0
     /// 正在问机器人"有没有图"
@@ -91,7 +101,7 @@ struct SlamView: View {
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
-                        showLog = true
+                        sheet = .log
                     } label: {
                         Image(systemName: "text.alignleft")
                     }
@@ -125,8 +135,11 @@ struct SlamView: View {
                 // 页面被划走也要收干净，否则会话残留在机器人里会让遥控失效。
                 if slam.isReady { slam.stop() }
             }
-            .sheet(isPresented: $showLog) {
-                logSheet
+            .sheet(item: $sheet) { kind in
+                switch kind {
+                case .log: logSheet
+                case .save: saveSheet
+                }
             }
     }
 
@@ -200,7 +213,14 @@ struct SlamView: View {
             .overlay(alignment: .topTrailing) { topRightColumn.padding(.top, Metric.edgeBottom).padding(.trailing, Metric.edge) }
             .overlay(alignment: .topLeading) { finishButton.padding(.top, saveTop(geo.size.height)).padding(.leading, Metric.finishLeading) }
             .overlay(alignment: .topLeading) { lastPointBadge.padding(.top, Metric.edgeBottom).padding(.leading, Metric.edge) }
-            .overlay(alignment: .bottomTrailing) { scanButton.padding(.bottom, Metric.edgeBottom).padding(.trailing, Metric.edge) }
+            .overlay(alignment: .bottomTrailing) {
+                // 罗盘打开时这块要让位，否则它的点击区会压在罗盘的按钮上（12-14 卡住的直接原因）
+                scanButton
+                    .padding(.bottom, Metric.edgeBottom)
+                    .padding(.trailing, Metric.edge)
+                    .allowsHitTesting(!showCompass)
+                    .opacity(showCompass ? 0.25 : 1)
+            }
             .overlay(alignment: .top) { obstacleBar.padding(.top, Metric.edgeBottom) }
         }
     }
@@ -507,17 +527,79 @@ struct SlamView: View {
     // MARK: - 左上：完成建图（保存流程未接入，先置灰）
 
     private var finishButton: some View {
-        VStack(spacing: 2) {
-            Image("btn_save")
-                .resizable()
-                .frame(width: 72, height: 74)
-            Text("完成建图")
-                .font(.system(size: 20, weight: .medium))
-                .foregroundStyle(.white)
-                .shadow(color: Self.neon.opacity(0.8), radius: 4)
+        // 【2026-12-14】接上保存流程：点它 → 输入房间名 → 发 `Submap::` 给机器人。
+        // 官方同样是「输入名字 → 发包 → 机器人写库并跳地图优化」。
+        Button {
+            saveResult = nil
+            if roomName.isEmpty { roomName = "房间1" }
+            sheet = .save
+        } label: {
+            VStack(spacing: 2) {
+                Image("btn_save")
+                    .resizable()
+                    .frame(width: 72, height: 74)
+                Text("完成建图")
+                    .font(.system(size: 20, weight: .medium))
+                    .foregroundStyle(.white)
+                    .shadow(color: Self.neon.opacity(0.8), radius: 4)
+            }
         }
-        .opacity(0.35)
-        .accessibilityHint("保存地图的流程还没接入")
+        .buttonStyle(.plain)
+        .disabled(!slam.isReady)
+        .opacity(slam.isReady ? 1 : 0.35)
+        .accessibilityHint("输入房间名后保存；机器人会写库并跳地图优化")
+    }
+
+    private var saveSheet: some View {
+        NavigationStack {
+            Form {
+                if let result = saveResult {
+                    Section {
+                        Text(result).font(.callout)
+                    }
+                    Section {
+                        Text("接下来机器人会自己去「地图优化」。优化完还要在机器人自己的屏幕上做校正、标房间、标门，那张图才能真正用来导航。")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                } else {
+                    Section("给这次扫的地图起个名字") {
+                        TextField("例如：客厅", text: $roomName)
+                    }
+                    Section {
+                        Text("保存后机器人会把地图写进自己的库。这一步**没有回执**：手机只能确认「已发出」，存没存上要看机器人屏幕有没有跳到优化界面。")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .navigationTitle("保存地图")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    if saveResult == nil {
+                        Button("取消") { sheet = nil }
+                    }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    if saveResult == nil {
+                        Button("保存") {
+                            saveResult = slam.saveMap(keyword: roomName)
+                        }
+                    } else {
+                        Button("完成") {
+                            let ok = saveResult?.hasPrefix("已发送") == true
+                            sheet = nil
+                            saveResult = nil
+                            if ok {
+                                slam.stop()
+                                dismiss()
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     // MARK: - 左上：距上一个点
@@ -858,23 +940,33 @@ struct SlamView: View {
 
             VStack {
                 Spacer()
-                HStack {
-                    Spacer()
-                    VStack(alignment: .trailing, spacing: 12) {
-                        Button("确定") { showCompass = false }
-                            .font(.system(size: 21, weight: .medium))
-                            .foregroundStyle(Self.neon)
-                        Button("取消") {
-                            compassDrag = 0
-                            slam.compassAngle = 0
-                            showCompass = false
-                        }
-                        .font(.system(size: 15))
-                        .foregroundStyle(.white.opacity(0.6))
+                // 【2026-12-14】原来放在右下角，被「扫描」圆钮整个盖住 → 点了没反应、退不出来。
+                // 现在挪到屏幕正下方居中，加胶囊底，怎么点都不会被压住。
+                HStack(spacing: 18) {
+                    Button {
+                        compassDrag = 0
+                        slam.compassAngle = 0
+                        showCompass = false
+                    } label: {
+                        Text("取消")
+                            .font(.system(size: 17, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.9))
+                            .padding(.horizontal, 26)
+                            .padding(.vertical, 12)
+                            .background(Capsule().fill(Color.white.opacity(0.14)))
                     }
-                    .padding(.trailing, 32)
-                    .padding(.bottom, 40)
+                    Button {
+                        showCompass = false
+                    } label: {
+                        Text("确定")
+                            .font(.system(size: 17, weight: .semibold))
+                            .foregroundStyle(Color(red: 4 / 255, green: 20 / 255, blue: 27 / 255))
+                            .padding(.horizontal, 30)
+                            .padding(.vertical, 12)
+                            .background(Capsule().fill(Self.neon))
+                    }
                 }
+                .padding(.bottom, 26)
             }
         }
     }
@@ -893,7 +985,7 @@ struct SlamView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("关闭") { showLog = false }
+                    Button("关闭") { sheet = nil }
                 }
             }
         }
