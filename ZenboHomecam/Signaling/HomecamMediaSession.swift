@@ -340,12 +340,20 @@ final class HomecamMediaSession: NSObject {
                     return
                 }
                 self.answerArrived = true
+                // 【2026-12-14】双保险：和看家那条路保持一致，先把 CRLF 拍平成 LF 再序列化。
+                // 机器人自己发 offer 用的是 CRLF，但它解析 LF 没问题（看家的 offer 一直是 LF，实测通过）。
+                let wireSdp = answer.sdp
+                    .replacingOccurrences(of: "\r\n", with: "\n")
+                    .replacingOccurrences(of: "\r", with: "\n")
                 let json = SignalingJSON.object([
-                    ("sdp", .string(answer.sdp)),
+                    ("sdp", .string(wireSdp)),
                     ("type", .string("answer")),
                 ])
                 self.onSend?(json)
                 self.onLog?("已发送 answer")
+                if !SignalingJSON.isValid(json) {
+                    self.onLog?("⚠️ answer 的 JSON 自检不通过（可能有裸换行），机器人会解析失败")
+                }
                 // 【2026-12-11 20:57】建图：answer 之后必须**紧跟** cusid，顺序不能反。
                 // 机器人收到后做 equals(mCusID)，不等就发 CUSIDNOT → 取消建图 → 删子图库 → 挂断。
                 if let cusid = self.slamCusid, !cusid.isEmpty {
@@ -486,6 +494,9 @@ final class HomecamMediaSession: NSObject {
         ])
         onSend?(json)
         onLog?("完整 offer \(json)")
+        if !SignalingJSON.isValid(json) {
+            onLog?("⚠️ offer 的 JSON 自检不通过（可能有裸换行）")
+        }
         emitOrdered([
             ("type", .string("video_media_status")),
             ("enable", .bool(true)),
@@ -1074,16 +1085,26 @@ enum SignalingJSON {
             }
         }
 
+        /// 【2026-12-14 修】必须按 **Unicode 标量**逐个数，不能按 `Character` 数。
+        ///
+        /// 踩过的坑：Swift 把 `"\r\n"` 视为**一个** Character（一个字素簇），
+        /// 于是 `case "\n"` 和 `case "\r"` 两个分支**都匹配不到**，落进 `default` 原样输出，
+        /// 结果 JSON 字符串里出现真实换行。机器人用 `BufferedReader.readLine()` 按行读，
+        /// 只拿到 `{"sdp":"v=0`（`DirectClient` 报 "Unterminated string at character 11"），
+        /// 整条 answer 报废 → 协商不成立 → 机器人 30 秒后 `onConnectionError`。
+        ///
+        /// 为什么以前没炸：看家的 offer 发送前经过 `PlanBOfferAligner.align()`，
+        /// CRLF 已被拍平成单个 `\n`，恰好绕开这个坑；建图的 answer 是原样 SDP（带 CRLF）。
         private func escape(_ value: String) -> String {
             var out = ""
-            for character in value {
-                switch character {
-                case "\\": out += "\\\\"
-                case "\"": out += "\\\""
-                case "\n": out += "\\n"
-                case "\r": out += "\\r"
-                case "\t": out += "\\t"
-                default: out.append(character)
+            for scalar in value.unicodeScalars {
+                switch scalar.value {
+                case 0x5C: out += "\\\\"   // \
+                case 0x22: out += "\\\""   // "
+                case 0x0A: out += "\\n"
+                case 0x0D: out += "\\r"
+                case 0x09: out += "\\t"
+                default: out.unicodeScalars.append(scalar)
                 }
             }
             return out
@@ -1093,6 +1114,13 @@ enum SignalingJSON {
     static func object(_ fields: [(String, Scalar)]) -> String {
         let body = fields.map { "\"\($0.0)\":\($0.1.json)" }.joined(separator: ",")
         return "{\(body)}"
+    }
+
+    /// 自检：序列化结果必须能被严格 JSON 解析器接受。
+    /// CRLF 那个 bug 如果当时有这一条，日志里当场就能看见，不用去机器人上翻 logcat。
+    static func isValid(_ json: String) -> Bool {
+        guard let data = json.data(using: .utf8) else { return false }
+        return (try? JSONSerialization.jsonObject(with: data)) != nil
     }
 }
 
