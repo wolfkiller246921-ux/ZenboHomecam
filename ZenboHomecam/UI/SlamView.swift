@@ -112,9 +112,12 @@ struct SlamView: View {
                 // 现象与「iPhone 自动锁屏 → App 被挂起 → 系统收回 socket」完全吻合；
                 // 一旦挂起，机器人侧 20 秒后 `startReConnectTimeOut`，会话直接收摊。
                 UIApplication.shared.isIdleTimerDisabled = true
+                // 官方建图是横屏的（走动界面按 16:9 横屏排版），这里跟着转。
+                setOrientation(.landscape)
             }
             .onDisappear {
                 UIApplication.shared.isIdleTimerDisabled = false
+                setOrientation(.portrait)
                 // 页面被划走也要收干净，否则会话残留在机器人里会让遥控失效。
                 if slam.isReady { slam.stop() }
             }
@@ -187,9 +190,11 @@ struct SlamView: View {
                 }
             }
             // ④ 控件层，位置全部照官方
-            .overlay(alignment: .bottomLeading) { wheel }
+            // 横屏后手机高度只有 390~430pt，官方那套「左上完成 138 + 左下圆盘 196」会互相压住，
+            // 所以这里两个尺寸都按屏幕高度算：圆盘按比例缩，完成按钮往下压到圆盘上方为止。
+            .overlay(alignment: .bottomLeading) { wheel(side: wheelSide(geo.size.height)) }
             .overlay(alignment: .topTrailing) { topRightColumn.padding(.top, Metric.edgeBottom).padding(.trailing, Metric.edge) }
-            .overlay(alignment: .topLeading) { finishButton.padding(.top, Metric.finishTop).padding(.leading, Metric.finishLeading) }
+            .overlay(alignment: .topLeading) { finishButton.padding(.top, saveTop(geo.size.height)).padding(.leading, Metric.finishLeading) }
             .overlay(alignment: .topLeading) { lastPointBadge.padding(.top, Metric.edgeBottom).padding(.leading, Metric.edge) }
             .overlay(alignment: .bottomTrailing) { scanButton.padding(.bottom, Metric.edgeBottom).padding(.trailing, Metric.edge) }
             .overlay(alignment: .top) { obstacleBar.padding(.top, Metric.edgeBottom) }
@@ -327,31 +332,47 @@ struct SlamView: View {
 
     // MARK: - 方向盘（官方：左下 10/11，整体 −45°，底盘 196pt、单键 68pt）
 
-    private var wheel: some View {
-        ZStack {
+    /// 横屏高度只有 390~430pt，196pt 的圆盘会把左上的「完成建图」压住。
+    /// 按屏高取 42%，下限 132（再小就按不准了）。
+    private func wheelSide(_ h: CGFloat) -> CGFloat {
+        min(Metric.wheel, max(132, h * 0.42))
+    }
+
+    /// 完成按钮的顶距：官方 138，但要保证它的底边落在圆盘顶边之上（留 8pt 空隙）。
+    /// 完成按钮整块约 100pt 高（图标 74 + 文字）。
+    private func saveTop(_ h: CGFloat) -> CGFloat {
+        let limit = h - wheelSide(h) - Metric.edgeBottom - 108
+        return min(Metric.finishTop, max(0, limit))
+    }
+
+    private func wheel(side: CGFloat) -> some View {
+        let k = side / Metric.wheel
+        let btn = Metric.wheelButton * k
+        let off = 64 * k
+        return ZStack {
             Image("fourwaybutton_bg")
                 .resizable()
-                .frame(width: Metric.wheel, height: Metric.wheel)
+                .frame(width: side, height: side)
                 .opacity(slam.isReady ? 0.95 : 0.45)
 
             // 官方图标本身朝右（`fourwaybutton_normal_top` 是右指三角），
             // 所以每个方向靠旋转补偿到正确朝向，而不是换四张来源不可靠的图。
-            wheelButton("forward", angle: -90, dx: 0, dy: -64)
-            wheelButton("backward", angle: 90, dx: 0, dy: 64)
-            wheelButton("left", angle: 180, dx: -64, dy: 0)
-            wheelButton("right", angle: 0, dx: 64, dy: 0)
+            wheelButton("forward", angle: -90, dx: 0, dy: -off, side: btn)
+            wheelButton("backward", angle: 90, dx: 0, dy: off, side: btn)
+            wheelButton("left", angle: 180, dx: -off, dy: 0, side: btn)
+            wheelButton("right", angle: 0, dx: off, dy: 0, side: btn)
         }
-        .frame(width: Metric.wheel, height: Metric.wheel)
+        .frame(width: side, height: side)
         .padding(.leading, Metric.edge)
         .padding(.bottom, Metric.edgeBottom)
     }
 
-    private func wheelButton(_ dir: String, angle: Double, dx: CGFloat, dy: CGFloat) -> some View {
+    private func wheelButton(_ dir: String, angle: Double, dx: CGFloat, dy: CGFloat, side: CGFloat) -> some View {
         let pressed = pressedDir == dir
         let name = pressed ? "fourwaybutton_action_top" : "fourwaybutton_normal_top"
         return Image(name)
             .resizable()
-            .frame(width: Metric.wheelButton, height: Metric.wheelButton)
+            .frame(width: side, height: side)
             .rotationEffect(.degrees(angle))
             .opacity(slam.isReady ? (pressed ? 1.0 : 0.88) : 0.35)
             .offset(x: dx, y: dy)
@@ -369,6 +390,18 @@ struct SlamView: View {
                         slam.hold(dir, down: false)
                     }
             )
+    }
+
+    // MARK: - 强制横屏
+
+    /// 两步都要做：先改 AppDelegate 报告的可用方向，再让 windowScene 真正转过去。
+    private func setOrientation(_ mask: UIInterfaceOrientationMask) {
+        AppDelegate.orientationLock = mask
+        guard let scene = UIApplication.shared.connectedScenes
+            .compactMap({ $0 as? UIWindowScene })
+            .first else { return }
+        scene.requestGeometryUpdate(.iOS(interfaceOrientations: mask))
+        scene.keyWindow?.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
     }
 
     // MARK: - 右上：电量 + 地图缩略
