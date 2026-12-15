@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// 第五个页签：放不参与通话、也不属于播放器的三件事 —— 相册、技能、家长监护。
 ///
@@ -83,8 +84,19 @@ struct MoreTab: View {
                             "检查新版本、下载并安装（最后要在机器人屏幕点一下）"
                         )
                     }
+                    // 【2026-12-15 0.6.29】机器人日志（需要机器人 APK ≥ 4.9.291）。
+                    NavigationLink {
+                        RobotLogsView()
+                    } label: {
+                        entry(
+                            "doc.text.magnifyingglass",
+                            .gray,
+                            "机器人日志",
+                            "看最近的运行日志、按关键词查、复制或分享"
+                        )
+                    }
                 } footer: {
-                    Text("升级包放在电脑/NAS 的更新目录里。下载和校验全自动，但「安装」必须由人在机器人屏幕上确认——普通应用没有 root，这是 Android 的限制。")
+                    Text("升级包放在电脑/NAS 的更新目录里。下载和校验全自动，但「安装」必须由人在机器人屏幕上确认——普通应用没有 root，这是 Android 的限制。\n\n日志只从机器人本地读出（需要登录密码），里面含家庭对话文字，请只发给信任的人。")
                 }
             }
             .navigationTitle("更多")
@@ -352,6 +364,271 @@ struct RobotUpgradeView: View {
             } else {
                 errorText = r["msg"] as? String ?? "保存失败"
             }
+        } catch {
+            errorText = error.localizedDescription
+        }
+    }
+}
+
+// MARK: - 机器人日志（2026-12-15，IPA 0.6.29 / 机器人 APK ≥ 4.9.291）
+
+/// 一条日志文件（来自机器人 `GET /logs`）。
+struct RobotLogFile: Identifiable, Equatable {
+    let name: String
+    let size: Int
+    let mtime: Double
+    var id: String { name }
+
+    var sizeText: String {
+        ByteCountFormatter.string(fromByteCount: Int64(size), countStyle: .file)
+    }
+
+    var timeText: String {
+        let d = Date(timeIntervalSince1970: mtime / 1000)
+        return RobotLogsView.df.string(from: d)
+    }
+}
+
+/// 看机器人本地的运行日志：列表 → 看尾部（可按关键词过滤）→ 复制 / 系统分享。
+///
+/// 只读：调用的都是机器人 8765 的 GET 接口（/logs /logtail /logfile），需要先登录密码。
+/// 日志里会有"它听到的话 / 它回答的话 / 调了哪个动作工具"，属于家庭对话文字，页面里也写明只发给信任的人。
+struct RobotLogsView: View {
+    @EnvironmentObject private var robot: RobotService
+
+    @State private var files: [RobotLogFile] = []
+    @State private var totalBytes = 0
+    @State private var keepDays = 14
+    @State private var writing = false
+    @State private var selected = ""
+    @State private var tailName = ""
+    @State private var tailLines: [String] = []
+    @State private var filter = ""
+    @State private var fullText = ""
+    @State private var busy = false
+    @State private var copied = false
+    @State private var note = ""
+    @State private var errorText: String?
+
+    static let df: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "MM-dd HH:mm:ss"
+        return f
+    }()
+
+    private var visibleText: String {
+        tailLines.joined(separator: "\n")
+    }
+
+    var body: some View {
+        List {
+            Section {
+                if let e = errorText {
+                    Text(e).font(.footnote).foregroundStyle(.red)
+                }
+                if files.isEmpty {
+                    Text(busy ? "正在读取…" : "还没有日志文件").font(.callout).foregroundStyle(.secondary)
+                }
+                ForEach(files) { f in
+                    Button {
+                        Task { await open(f) }
+                    } label: {
+                        HStack(spacing: 8) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(f.name)
+                                    .font(.system(size: 12, design: .monospaced))
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.7)
+                                Text(f.timeText)
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Text(f.sizeText)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            if f.name == selected {
+                                Image(systemName: "checkmark.circle.fill")
+                                    .foregroundStyle(Color.accentColor)
+                            }
+                        }
+                    }
+                    .buttonStyle(.plain)
+                }
+                Button(busy ? "正在刷新…" : "刷新列表") {
+                    Task { await refresh() }
+                }
+                .disabled(busy)
+            } header: {
+                Text("日志文件")
+            } footer: {
+                Text("机器人保留最近 \(keepDays) 天\(writing ? "（正在写）" : "")，共 \(files.count) 个文件、\(ByteCountFormatter.string(fromByteCount: Int64(totalBytes), countStyle: .file))。日志在机器人本地，含家庭对话文字，只发给信任的人。")
+            }
+
+            Section {
+                HStack(spacing: 8) {
+                    TextField("关键词（留空=全部）", text: $filter)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .font(.callout)
+                        .onSubmit { Task { await reloadTail() } }
+                    Button("过滤") { Task { await reloadTail() } }
+                        .buttonStyle(.borderless)
+                        .disabled(busy || selected.isEmpty)
+                }
+                Text(tailName.isEmpty ? "未选择文件" : (filter.trimmingCharacters(in: .whitespaces).isEmpty ? "\(tailName) · 末尾 \(tailLines.count) 行" : "\(tailName) · 匹配「\(filter)」 \(tailLines.count) 行"))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } header: {
+                Text("查看")
+            } footer: {
+                Text("默认显示所选文件最后 300 行；在机器人日志里，`它听到=[…]`、`小智回答=[…]`、`工具→/工具←`、`ERROR` 是定位问题最常用的几行。")
+            }
+
+            if !tailLines.isEmpty {
+                Section("内容") {
+                    Text(visibleText)
+                        .font(.system(size: 11, design: .monospaced))
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+
+            Section {
+                Button(copied ? "已复制" : "复制当前显示") {
+                    UIPasteboard.general.string = visibleText
+                    copied = true
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 2) { copied = false }
+                }
+                .disabled(visibleText.isEmpty)
+
+                if !visibleText.isEmpty {
+                    ShareLink(item: visibleText) {
+                        Label("分享当前显示", systemImage: "square.and.arrow.up")
+                    }
+                }
+
+                Button(fullText.isEmpty ? "读取整份日志" : "重新读取整份日志") {
+                    Task { await loadFull() }
+                }
+                .disabled(busy || selected.isEmpty)
+
+                if !fullText.isEmpty {
+                    ShareLink(item: fullText) {
+                        Label("分享整份日志（\(fullText.count) 字）", systemImage: "square.and.arrow.up")
+                    }
+                }
+
+                if !note.isEmpty {
+                    Text(note).font(.caption).foregroundStyle(.secondary)
+                }
+            } header: {
+                Text("导出")
+            } footer: {
+                Text("整份日志最多读取末尾 512KB（更大的文件会被截断开头）。复制或分享后可以直接发给助手定位问题。")
+            }
+        }
+        .navigationTitle("机器人日志")
+        .navigationBarTitleDisplayMode(.inline)
+        .task { await refresh() }
+    }
+
+    // MARK: 网络（与 RobotUpgradeView 同法：每次现建客户端并登录一次）
+
+    @MainActor
+    private func client() async -> RobotWebAPI {
+        let c = RobotWebAPI(host: robot.host, port: robot.port)
+        _ = try? await c.login(password: robot.password)
+        return c
+    }
+
+    @MainActor
+    private func refresh() async {
+        busy = true
+        errorText = nil
+        note = ""
+        defer { busy = false }
+        let c = await client()
+        do {
+            let r = try await c.get("/logs")
+            guard (r["ok"] as? Bool) == true else {
+                errorText = r["msg"] as? String ?? "读取日志列表失败（机器人 APK 可能低于 4.9.291）"
+                return
+            }
+            let arr = r["files"] as? [[String: Any]] ?? []
+            files = arr.compactMap { o in
+                guard let n = o["name"] as? String else { return nil }
+                let size = (o["size"] as? NSNumber)?.intValue ?? 0
+                let mtime = (o["mtime"] as? NSNumber)?.doubleValue ?? 0
+                return RobotLogFile(name: n, size: size, mtime: mtime)
+            }
+            totalBytes = (r["totalBytes"] as? NSNumber)?.intValue ?? files.reduce(0) { $0 + $1.size }
+            keepDays = (r["keepDays"] as? NSNumber)?.intValue ?? 14
+            writing = (r["writing"] as? Bool) ?? false
+            if selected.isEmpty || !files.contains(where: { $0.name == selected }) {
+                selected = files.first?.name ?? ""
+                filter = ""
+                fullText = ""
+            }
+            if !selected.isEmpty { await reloadTail() }
+        } catch {
+            errorText = error.localizedDescription
+        }
+    }
+
+    @MainActor
+    private func open(_ f: RobotLogFile) async {
+        selected = f.name
+        filter = ""
+        tailLines = []
+        tailName = f.name
+        fullText = ""
+        note = ""
+        await reloadTail()
+    }
+
+    @MainActor
+    private func reloadTail() async {
+        guard !selected.isEmpty else { return }
+        busy = true
+        errorText = nil
+        defer { busy = false }
+        let c = await client()
+        do {
+            var q = ["name": selected, "lines": "300"]
+            let kw = filter.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !kw.isEmpty { q["q"] = kw }
+            let r = try await c.get("/logtail", query: q)
+            guard (r["ok"] as? Bool) == true else {
+                errorText = r["msg"] as? String ?? "读取日志失败"
+                return
+            }
+            tailName = r["name"] as? String ?? selected
+            tailLines = r["lines"] as? [String] ?? []
+            if !kw.isEmpty && tailLines.isEmpty {
+                note = "没有匹配「\(kw)」的行"
+            }
+        } catch {
+            errorText = error.localizedDescription
+        }
+    }
+
+    @MainActor
+    private func loadFull() async {
+        guard !selected.isEmpty else { return }
+        busy = true
+        errorText = nil
+        defer { busy = false }
+        let c = await client()
+        do {
+            let r = try await c.get("/logfile", query: ["name": selected])
+            guard (r["ok"] as? Bool) == true else {
+                errorText = r["msg"] as? String ?? "读取整份日志失败"
+                return
+            }
+            fullText = r["text"] as? String ?? ""
+            note = "已读取整份日志（\(fullText.count) 字），可以点上面的分享"
         } catch {
             errorText = error.localizedDescription
         }
