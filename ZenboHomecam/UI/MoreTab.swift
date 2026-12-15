@@ -95,6 +95,17 @@ struct MoreTab: View {
                             "看最近的运行日志、按关键词查、复制或分享"
                         )
                     }
+                    // 【2026-12-15 0.6.30】自定义唤醒词（需要机器人 APK ≥ 4.9.293）。
+                    NavigationLink {
+                        WakeWordView()
+                    } label: {
+                        entry(
+                            "waveform",
+                            .blue,
+                            "唤醒词",
+                            "改「小智小智」这类追加唤醒词，保存后重启机器人生效"
+                        )
+                    }
                 } footer: {
                     Text("升级包放在电脑/NAS 的更新目录里。下载和校验全自动，但「安装」必须由人在机器人屏幕上确认——普通应用没有 root，这是 Android 的限制。\n\n日志只从机器人本地读出（需要登录密码），里面含家庭对话文字，请只发给信任的人。")
                 }
@@ -629,6 +640,208 @@ struct RobotLogsView: View {
             }
             fullText = r["text"] as? String ?? ""
             note = "已读取整份日志（\(fullText.count) 字），可以点上面的分享"
+        } catch {
+            errorText = error.localizedDescription
+        }
+    }
+}
+
+// MARK: - 唤醒词（2026-12-15，IPA 0.6.30 / 机器人 APK ≥ 4.9.293）
+
+/// 管理追加到官方中文唤醒词表里的自定义词（如「小智小智」「你好小智」）。
+///
+/// 官方内置词（嗨小布、嘿小布、你好小威 等）写死在语音引擎里，改不掉；
+/// 这里改的是 `/sdcard/Logs/ChtSetJson.txt`，官方只在启动绑定时读一次，
+/// 所以保存后必须重启机器人。IPA 没有重启机器人的能力，需要手动断电/重启。
+struct WakeWordView: View {
+    @EnvironmentObject private var robot: RobotService
+
+    @State private var words: [String] = []
+    @State private var input = ""
+    @State private var builtin = "嗨小布、嘿小布 等官方内置词始终生效，无法去掉"
+    @State private var maxCount = 8
+    @State private var minLen = 2
+    @State private var maxLen = 6
+    @State private var loaded = false
+    @State private var dirty = false
+    @State private var busy = false
+    @State private var savedMessage = ""
+    @State private var errorText: String?
+    @State private var showClear = false
+
+    var body: some View {
+        List {
+            Section {
+                if let e = errorText {
+                    Text(e).font(.footnote).foregroundStyle(.red)
+                }
+                if !loaded && busy {
+                    Text("正在读取…").font(.callout).foregroundStyle(.secondary)
+                }
+                if loaded && words.isEmpty {
+                    Text("还没有自定义唤醒词（只剩官方内置词）")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
+                ForEach(words, id: \.self) { w in
+                    HStack {
+                        Image(systemName: "waveform")
+                            .foregroundStyle(.blue)
+                        Text(w).font(.body.weight(.medium))
+                        Spacer()
+                        Button {
+                            words.removeAll { $0 == w }
+                            dirty = true
+                            savedMessage = ""
+                            errorText = nil
+                        } label: {
+                            Image(systemName: "minus.circle.fill")
+                                .foregroundStyle(.red)
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(busy)
+                    }
+                }
+                if !savedMessage.isEmpty {
+                    Text(savedMessage).font(.footnote).foregroundStyle(.green)
+                }
+            } header: {
+                Text("自定义唤醒词（\(words.count)/\(maxCount)）")
+            } footer: {
+                Text("这些词是追加在官方内置词后面的：\(builtin)。内置词去不掉，只能加/删这里列出的自定义词。")
+            }
+
+            Section {
+                HStack(spacing: 8) {
+                    TextField("输入 \(minLen)~\(maxLen) 个汉字", text: $input)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .onSubmit { addWord() }
+                    Button("添加") { addWord() }
+                        .buttonStyle(.borderless)
+                        .disabled(busy)
+                }
+            } header: {
+                Text("添加")
+            } footer: {
+                Text("只能中文，每个词 \(minLen)~\(maxLen) 个字，最多 \(maxCount) 个；不要用标点或空格。")
+            }
+
+            Section {
+                Button(dirty ? "保存到机器人（有修改）" : "保存到机器人") {
+                    Task { await save() }
+                }
+                .disabled(busy || !loaded || !dirty)
+
+                Button("重新读取") {
+                    Task { await load() }
+                }
+                .disabled(busy)
+
+                Button("清空自定义词…") {
+                    showClear = true
+                }
+                .foregroundStyle(.red)
+                .disabled(busy || !loaded)
+            } header: {
+                Text("保存")
+            } footer: {
+                Text("保存后需要重启机器人一次才生效（官方只在启动时读取词表）。重启后可以喊一下新词确认；内置「嗨小布」等词仍会生效。")
+            }
+        }
+        .navigationTitle("唤醒词")
+        .navigationBarTitleDisplayMode(.inline)
+        .task { await load() }
+        .confirmationDialog("清空所有自定义唤醒词？", isPresented: $showClear, titleVisibility: .visible) {
+            Button("清空并保存", role: .destructive) {
+                Task { await save(clear: true) }
+            }
+            Button("取消", role: .cancel) { }
+        } message: {
+            Text("清空后只剩官方内置词（嗨小布等），「小智小智」这类词将不再有效；保存后要重启机器人才生效。")
+        }
+    }
+
+    private func isChinese(_ s: String) -> Bool {
+        let chars = Array(s)
+        guard chars.count >= minLen && chars.count <= maxLen else { return false }
+        return chars.allSatisfy { ch in
+            guard let v = ch.unicodeScalars.first?.value else { return false }
+            return v >= 0x4e00 && v <= 0x9fa5
+        }
+    }
+
+    private func addWord() {
+        let w = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        errorText = nil
+        savedMessage = ""
+        guard isChinese(w) else {
+            errorText = "唤醒词只能是中文，长度 \(minLen)~\(maxLen) 个字：「\(w)」不符合"
+            return
+        }
+        guard !words.contains(w) else {
+            errorText = "「\(w)」已经在列表里了"
+            return
+        }
+        guard words.count < maxCount else {
+            errorText = "最多只能保存 \(maxCount) 个唤醒词"
+            return
+        }
+        words.append(w)
+        input = ""
+        dirty = true
+    }
+
+    @MainActor
+    private func client() async -> RobotWebAPI {
+        let c = RobotWebAPI(host: robot.host, port: robot.port)
+        _ = try? await c.login(password: robot.password)
+        return c
+    }
+
+    @MainActor
+    private func load() async {
+        busy = true
+        errorText = nil
+        savedMessage = ""
+        defer { busy = false }
+        let c = await client()
+        do {
+            let r = try await c.get("/wakeword")
+            guard (r["ok"] as? Bool) == true else {
+                errorText = r["msg"] as? String ?? "读取唤醒词失败（机器人 APK 可能低于 4.9.293）"
+                return
+            }
+            words = r["custom"] as? [String] ?? []
+            if let b = r["builtin"] as? String, !b.isEmpty { builtin = b }
+            if let n = (r["minLen"] as? NSNumber)?.intValue, n > 0 { minLen = n }
+            if let n = (r["maxLen"] as? NSNumber)?.intValue, n > 0 { maxLen = n }
+            if let n = (r["maxCount"] as? NSNumber)?.intValue, n > 0 { maxCount = n }
+            dirty = false
+            loaded = true
+        } catch {
+            errorText = error.localizedDescription
+        }
+    }
+
+    @MainActor
+    private func save(clear: Bool = false) async {
+        busy = true
+        errorText = nil
+        savedMessage = ""
+        defer { busy = false }
+        let c = await client()
+        do {
+            let list = clear ? "" : words.joined(separator: ",")
+            let r = try await c.post("/wakeword", form: ["set": list])
+            guard (r["ok"] as? Bool) == true else {
+                errorText = r["msg"] as? String ?? "保存失败"
+                return
+            }
+            if clear { words = [] }
+            if let arr = r["custom"] as? [String] { words = arr }
+            dirty = false
+            savedMessage = r["msg"] as? String ?? "已保存，重启机器人后生效"
         } catch {
             errorText = error.localizedDescription
         }
