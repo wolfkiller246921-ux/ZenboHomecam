@@ -185,15 +185,10 @@ struct RobotUpgradeView: View {
                         Task { await doApply() }
                     }
                 }
-
-                Button("回滚到上一版") {
-                    Task { await doRollback() }
-                }
-                .disabled(busy)
             } header: {
                 Text("操作")
             } footer: {
-                Text("「下载并升级」会自动下载、校验（包名 + 版本号 + SHA-256），然后弹出系统安装器。弹出后请到机器人屏幕上点「安装」。")
+                Text("「下载并升级」会自动下载、校验（包名 + 版本号 + SHA-256），然后弹出系统安装器。弹出后请到机器人屏幕上点「安装」。\n\n⚠️ Android 不允许安装版本号比当前低的包（真机试过：会显示「应用未安装」）。所以没有「一键回滚」——新版本若有问题，由助手重新发一版**版本号更高**的修复包即可。")
             }
 
             if state == "downloading" {
@@ -338,32 +333,6 @@ struct RobotUpgradeView: View {
             let r = try await c.post("/update/apply", form: [:])
             message = r["msg"] as? String ?? "已拉起安装器"
             state = "installing"
-        } catch {
-            errorText = error.localizedDescription
-        }
-    }
-
-    @MainActor
-    private func doRollback() async {
-        busy = true
-        errorText = nil
-        defer { busy = false }
-        let c = await client()
-        do {
-            let r = try await c.post("/update/rollback", form: [:])
-            guard (r["ok"] as? Bool) == true else {
-                errorText = r["msg"] as? String ?? "回滚没有开始"
-                return
-            }
-            state = "downloading"
-            message = "正在下载上一版…"
-            for _ in 0..<240 {
-                try? await Task.sleep(nanoseconds: 1_000_000_000)
-                let s = try await c.get("/update/status")
-                apply(s)
-                if state != "downloading" { break }
-            }
-            if state == "ready" { await doApplyInternal(c) }
         } catch {
             errorText = error.localizedDescription
         }
