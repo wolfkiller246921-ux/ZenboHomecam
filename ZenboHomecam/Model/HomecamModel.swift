@@ -267,6 +267,8 @@ final class HomecamModel: ObservableObject {
         // 和远端音轨的 isEnabled 取的都是**它**那份，不是这里的 model.speakerOn。
         // 不同步的话：界面显示静音、实际在出声，要点两下才真静音。
         mediaSession?.speakerOn = speakerOn
+        // 【2026-12-15】麦克风也同步（以前只同步了 speakerOn，靠默认值凑巧对上）
+        mediaSession?.micOn = micOn
         localCameraOn = true
         recording = false
         recordStartedAt = nil
@@ -780,6 +782,8 @@ final class HomecamModel: ObservableObject {
         // 【2026-12-10】新建的会话默认"有声音"，这里先按当前页面意图同步一次。
         // 否则首次进看家时：界面图标是静音，实际远端音轨却是 enabled，能听到声音。
         session.speakerOn = speakerOn
+        // 【2026-12-15】麦克风也同步（以前没同步，靠 closeMedia 重建对象后的默认 false 凑巧对上）
+        session.micOn = micOn
         session.onSend = { [weak self] payload in
             Task { @MainActor in
                 self?.client?.emit(event: "send_msg", args: [payload])

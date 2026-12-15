@@ -207,16 +207,23 @@ struct CallScreen: View {
 
     /// 【2026-12-14】屏幕左右 ↔ 机器人左右
     ///
-    /// 真机反馈：拖左机器人往右、拖右机器人往左，**横屏竖屏都一样**，所以不是
-    /// 横竖屏旋转造成的错觉。原因是对照官方源码后发现，命令名本身是「机器人自己
-    /// 那一侧」（`body_left_event_down` / `head_left_event_down`），与用户盯着画面
-    /// 时的左右正好相反。
+    /// 真机反馈（横屏竖屏一样，不是旋转错觉）：机身拖左走右、拖右走左。
+    /// 对照官方源码：命令名本身是「机器人自己那一侧」（`body_left_event_down` /
+    /// `head_left_event_down`），与用户盯着画面时的左右相反。
     ///
-    /// 统一在**这一处**取反，机身与转头两个摇杆共用；要回退把常量改 false 即可。
-    private let flipHorizontal = true
+    /// 【2026-12-15】实测把两者一起取反后：**机身正了、转头反而反了** —— 两者语义不同，
+    /// 拆成两个独立常量，互不影响：
+    ///   - flipBodyX = true  机身取反（实测正确）
+    ///   - flipHeadX = false 转头不取反（实测正确）
+    private let flipBodyX = true
+    private let flipHeadX = false
 
-    private func robotAxis(_ v: CGVector) -> CGVector {
-        flipHorizontal ? CGVector(dx: -v.dx, dy: v.dy) : v
+    private func bodyAxis(_ v: CGVector) -> CGVector {
+        flipBodyX ? CGVector(dx: -v.dx, dy: v.dy) : v
+    }
+
+    private func headAxis(_ v: CGVector) -> CGVector {
+        flipHeadX ? CGVector(dx: -v.dx, dy: v.dy) : v
     }
 
     private func moveStick(size: CGFloat) -> some View {
@@ -243,8 +250,8 @@ struct CallScreen: View {
     }
 
     private func handleMove(_ raw: CGVector) {
-        // 屏幕坐标 → 机器人坐标（水平取反，见 robotAxis）
-        let vector = robotAxis(raw)
+        // 屏幕坐标 → 机器人坐标（机身水平取反，见 bodyAxis）
+        let vector = bodyAxis(raw)
         guard let command = moveCommand(vector) else {
             endMove()
             return
@@ -264,7 +271,8 @@ struct CallScreen: View {
     }
 
     private func handleHead(_ raw: CGVector) {
-        let vector = robotAxis(raw)
+        // 转头：实测不取反（见 headAxis）
+        let vector = headAxis(raw)
         let magnitude = sqrt(vector.dx * vector.dx + vector.dy * vector.dy)
         guard magnitude > 0.25 else {
             endHead()

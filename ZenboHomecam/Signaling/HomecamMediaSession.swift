@@ -501,9 +501,11 @@ final class HomecamMediaSession: NSObject {
             ("type", .string("video_media_status")),
             ("enable", .bool(true)),
         ])
+        // 【2026-12-15】这条说的是「本地(手机)麦克风」状态，所以用 micOn，不是 speakerOn。
+        // 官方初始本地麦是关的（HomeCameraCallerControlFragment:1358 ae=false）。
         emitOrdered([
             ("type", .string("audio_media_status")),
-            ("enable", .bool(speakerOn)),
+            ("enable", .bool(micOn)),
         ])
         onLog?("已发送 offer")
         logSummary()
@@ -727,35 +729,38 @@ final class HomecamMediaSession: NSObject {
         }
     }
 
-    /// Speaker only: stop playing the robot and tell it so it can drop the call
-    /// audio on its side. The microphone is a separate button now, the way the
-    /// official app splits `hc_btn_..._mic` from `hc_btn_..._switch_speaker`.
+    /// 扬声器：只控制**本机**要不要播放机器人的声音（下行）。
     ///
-    /// Default is **on**. The official app starts every call with the remote
-    /// audio track enabled; defaulting to off meant `attach(audio:)` built the
-    /// track disabled and the initial `audio_media_status` told the robot to
-    /// mute itself, so a fresh call was always silent until the user found the
-    /// speaker button.
+    /// 官方 `setRemoteAudioEnable(z)` 也只改本地远端音轨、**不发任何消息**。
+    /// 【2026-12-15】以前这里多发了一条 `audio_media_status` —— 那条消息的语义是
+    /// 「本地(手机)麦克风」的状态，不是「我愿不愿意听」；机器人端看家链路也从不读它。
     func setSpeaker(_ on: Bool) {
         onMain { [weak self] in
             guard let self else { return }
             self.speakerOn = on
             self.remoteAudioTrack?.isEnabled = on
-            self.emitOrdered([
-                ("type", .string("audio_media_status")),
-                ("enable", .bool(on)),
-            ])
-            self.onLog?("扬声器 \(on ? "开" : "关")")
+            let actual = self.remoteAudioTrack.map { $0.isEnabled ? "true" : "false" } ?? "nil(尚未收到机器人音轨)"
+            self.onLog?("扬声器 \(on ? "开" : "关")：本机远端轨 enabled=\(actual)，不发消息")
         }
     }
 
-    /// Microphone only: stop sending our own voice.
+    /// 麦克风：上行（手机 → 机器人）。
+    ///
+    /// 【2026-12-15】与官方 `setLocalAudioEnable(z)` 对齐：改本地音轨 enable，
+    /// **并**发 `audio_media_status{enable}` 告知机器人。
+    /// 附一行诊断（本地轨真实状态）——上次「关麦还能听到」无法从代码判断，
+    /// 装这版后日志里直接能看到 enabled 是真是假。
     func setMic(_ on: Bool) {
         onMain { [weak self] in
             guard let self else { return }
             self.micOn = on
             self.localAudioTrack?.isEnabled = on
-            self.onLog?("麦克风 \(on ? "开" : "关")")
+            let actual = self.localAudioTrack.map { $0.isEnabled ? "true" : "false" } ?? "nil(无本地音轨)"
+            self.emitOrdered([
+                ("type", .string("audio_media_status")),
+                ("enable", .bool(on)),
+            ])
+            self.onLog?("麦克风 \(on ? "开" : "关")：本地轨 enabled=\(actual)，已发 audio_media_status=\(on)")
         }
     }
 
