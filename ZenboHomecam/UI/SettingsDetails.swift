@@ -192,6 +192,22 @@ struct MediaSettingsView: View {
             }
 
             Section {
+                Picker("提醒铃声", selection: Binding(
+                    get: { robot.ringtone },
+                    set: { v in Task { await robot.saveRingtone(v) } }
+                )) {
+                    Text("内置铃声").tag("builtin")
+                    Text("系统通知").tag("notify")
+                    Text("系统闹钟").tag("alarm")
+                    Text("来电铃声").tag("ring")
+                }
+            } header: {
+                Text("提醒铃声")
+            } footer: {
+                Text("到点提醒时循环播放的铃声，立即生效；响的时候按屏幕「知道了」停止。")
+            }
+
+            Section {
                 Text("音量已经挪到播放时会用到的地方：音乐页播放条、视频页播放条。")
                     .font(.caption)
                     .foregroundStyle(.secondary)

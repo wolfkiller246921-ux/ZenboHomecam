@@ -37,7 +37,16 @@ final class RobotService: ObservableObject {
     @Published var preparing = false
     @Published var positionMs = 0
     @Published var durationMs = 0
-    @Published var playOnRobot = true
+    // 【4.9.315】下载进度 + 准备中的歌名（机器人 /mstat 的 pending/dlDone/dlTotal）
+    @Published var musicPending = ""
+    @Published var dlDone = 0
+    @Published var dlTotal = 0
+    /// 【4.9.315】在机器人上播放（true）还是手机本机听（false）；持久化，默认 true 保持原行为。
+    @Published var playOnRobot = true {
+        didSet { UserDefaults.standard.set(playOnRobot, forKey: "robotweb.playOnRobot") }
+    }
+    /// 【4.9.315】提醒铃声：builtin / notify / alarm / ring（机器人 /cfg 的 ring 字段）
+    @Published var ringtone = "builtin"
     @Published var searched = false
     /// auto = 本机 → 曲库 → 网易；也可以强制 local / nas / netease。
     /// 【2026-12-11】默认「本机」：NAS 曲库和网易云都要经电脑中转跨网，
@@ -91,6 +100,8 @@ final class RobotService: ObservableObject {
 
     private var api: RobotWebAPI?
     private var pollTask: Task<Void, Never>?
+    private var connecting = false
+    private var phoneTimeObserver: Any?
     private var qrTask: Task<Void, Never>?
     private var heartbeatTask: Task<Void, Never>?
     private let player = AVPlayer()
@@ -101,6 +112,23 @@ final class RobotService: ObservableObject {
         let savedPort = defaults.integer(forKey: "robotweb.port")
         port = savedPort == 0 ? 8765 : savedPort
         password = defaults.string(forKey: "robotweb.pw") ?? "1234"
+        if defaults.object(forKey: "robotweb.playOnRobot") != nil {
+            playOnRobot = defaults.bool(forKey: "robotweb.playOnRobot")
+        }
+        // 【4.9.315】手机本机听（AVPlayer）时推进进度条
+        phoneTimeObserver = player.addPeriodicTimeObserver(
+            forInterval: CMTime(seconds: 0.5, preferredTimescale: 600), queue: .main
+        ) { [weak self] time in
+            Task { @MainActor [weak self] in
+                guard let self, !self.playOnRobot else { return }
+                let sec = CMTimeGetSeconds(time)
+                if sec.isFinite { self.positionMs = Int(sec * 1000) }
+                if let item = self.player.currentItem {
+                    let ds = CMTimeGetSeconds(item.duration)
+                    if ds.isFinite && ds > 0 { self.durationMs = Int(ds * 1000) }
+                }
+            }
+        }
     }
 
     // MARK: - Connection
@@ -124,6 +152,11 @@ final class RobotService: ObservableObject {
     }
 
     func connect() async {
+        // 【4.9.315】启动时 scenePhase 和 RootTabs.task 会各调一次 connect → 两次 /login 并发。
+        // 加个 in-flight 闸门，第二次直接返回，等第一次连完即可。
+        if connecting { return }
+        connecting = true
+        defer { connecting = false }
         api = RobotWebAPI(host: host, port: port)
         do {
             let result = try await api!.login(password: password)
@@ -156,7 +189,9 @@ final class RobotService: ObservableObject {
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 3_000_000_000)
                 guard let self else { return }
-                if !self.connected { return }
+                // 【4.9.315】以前 connected==false 直接 return，轮询任务永久死掉、重连后也不恢复，
+                // 表现为「机器人已经在放，IPA 播放条一直不动」。现在只是跳过这一拍，连回来继续刷。
+                if !self.connected { continue }
                 let probe = try? await self.api?.get("/health")
                 if probe == nil {
                     self.pollFailures += 1
@@ -165,7 +200,6 @@ final class RobotService: ObservableObject {
                         self.connected = false
                         self.message = "机器人服务已断开，点「连接」重连"
                         self.lastError = "连续 3 次探活失败"
-                        return
                     }
                 } else {
                     self.pollFailures = 0
@@ -211,6 +245,7 @@ final class RobotService: ObservableObject {
         }
         if let cfg = try? await api.get("/cfg") {
             nasBase = cfg["nas"] as? String ?? nasBase
+            ringtone = cfg["ring"] as? String ?? ringtone
         }
         await refreshSysInfo()
     }
@@ -360,6 +395,12 @@ final class RobotService: ObservableObject {
     func refreshMusic() async {
         guard let api, connected else { return }
         guard let stat = try? await api.get("/mstat") else { return }
+        // 【4.9.315】手机本机听模式：进度/歌名由 AVPlayer 维护，别被机器人的空状态盖掉
+        if !playOnRobot {
+            robotVolume = stat["vol"] as? Int ?? robotVolume
+            volumeMax = stat["volMax"] as? Int ?? volumeMax
+            return
+        }
         nowTitle = stat["title"] as? String ?? ""
         nowArtist = stat["artist"] as? String ?? ""
         playing = stat["playing"] as? Bool ?? false
@@ -367,6 +408,9 @@ final class RobotService: ObservableObject {
         preparing = stat["preparing"] as? Bool ?? false
         positionMs = stat["pos"] as? Int ?? 0
         durationMs = stat["dur"] as? Int ?? 0
+        musicPending = stat["pending"] as? String ?? ""
+        dlDone = (stat["dlDone"] as? NSNumber)?.intValue ?? 0
+        dlTotal = (stat["dlTotal"] as? NSNumber)?.intValue ?? 0
         robotVolume = stat["vol"] as? Int ?? robotVolume
         volumeMax = stat["volMax"] as? Int ?? volumeMax
         let error = stat["err"] as? String ?? ""
@@ -375,9 +419,38 @@ final class RobotService: ObservableObject {
         }
     }
 
+    /// 【4.9.315】切换「机器人放 / 手机本机听」，两种模式互斥，切换时先把两边都停了。
+    func setPlayOnRobot(_ value: Bool) async {
+        if playOnRobot == value { return }
+        if let api { _ = try? await api.post("/mstop") }
+        player.pause()
+        playing = false
+        paused = false
+        preparing = false
+        positionMs = 0
+        durationMs = 0
+        musicPending = ""
+        dlDone = 0
+        dlTotal = 0
+        playOnRobot = value
+        await refreshMusic()
+    }
+
+    /// 【4.9.315】提醒铃声保存（机器人 /cfg ring=builtin|notify|alarm|ring）
+    func saveRingtone(_ value: String) async {
+        ringtone = value
+        guard let api else { return }
+        _ = try? await api.post("/cfg", form: ["ring": value])
+    }
+
     func play(_ song: Song) async {
         guard let api else { return }
         if song.local {
+            // 【4.9.315】「本机」曲目（机器人 MediaStore 里的）没法在手机放，自动切回机器人播放
+            if !playOnRobot {
+                playOnRobot = true
+                lastError = "「本机」里的歌只能在机器人上播，已切回机器人播放"
+            }
             // Local files sit in the robot's MediaStore; only the robot opens them.
             _ = try? await api.post(
                 "/mplaylocal",
@@ -385,14 +458,32 @@ final class RobotService: ObservableObject {
                 form: ["id": song.id, "t": song.title]
             )
         } else if playOnRobot {
+            // 【4.9.315】点下去马上进「准备中」，别等 1 秒轮询；歌名先显示 pending 这首
             _ = try? await api.post(
                 "/mplay",
                 query: ["url": song.url, "t": song.title],
                 form: ["url": song.url, "t": song.title]
             )
+            preparing = true
+            musicPending = song.title
+            dlDone = 0
+            dlTotal = 0
+            nowTitle = ""
+            nowArtist = song.artist
+            playing = false
+            paused = false
         } else if let url = URL(string: song.url) {
+            // 【4.9.315】手机本机听：AVPlayer 放 NAS 流，机器人不出声
             player.replaceCurrentItem(with: AVPlayerItem(url: url))
             player.play()
+            nowTitle = song.title
+            nowArtist = song.artist
+            playing = true
+            paused = false
+            preparing = false
+            positionMs = 0
+            durationMs = 0
+            return
         }
         nowTitle = song.title
         nowArtist = song.artist
@@ -400,19 +491,32 @@ final class RobotService: ObservableObject {
     }
 
     func togglePause() async {
+        // 【4.9.315】手机本机听模式：暂停/继续的是 AVPlayer 自己
+        if !playOnRobot {
+            guard playing || player.currentItem != nil else { return }
+            if player.timeControlStatus == .playing {
+                player.pause()
+                paused = true
+            } else {
+                player.play()
+                paused = false
+            }
+            playing = true
+            return
+        }
         guard let api else { return }
         _ = try? await api.get("/mpause")
         await refreshMusic()
     }
 
     func next() async {
-        guard let api else { return }
+        guard playOnRobot, let api else { return }
         _ = try? await api.get("/mnext")
         await refreshMusic()
     }
 
     func previous() async {
-        guard let api else { return }
+        guard playOnRobot, let api else { return }
         _ = try? await api.get("/mprev")
         await refreshMusic()
     }
@@ -428,9 +532,17 @@ final class RobotService: ObservableObject {
     }
 
     func stopMusic() async {
-        guard let api else { return }
-        _ = try? await api.post("/mstop")
         player.pause()
+        if playOnRobot {
+            guard let api else { return }
+            _ = try? await api.post("/mstop")
+        } else {
+            playing = false
+            paused = false
+            preparing = false
+            positionMs = 0
+            durationMs = 0
+        }
         await refreshMusic()
     }
 

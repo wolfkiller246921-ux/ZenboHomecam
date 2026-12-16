@@ -17,6 +17,7 @@ struct MusicTab: View {
             VStack(spacing: 0) {
                 searchBar
                 sourcePicker
+                playModeRow
                 shortcutRow
                 if !robot.lastError.isEmpty {
                     Text(robot.lastError)
@@ -36,7 +37,57 @@ struct MusicTab: View {
                     await robot.search()
                 }
             }
+            .task {
+                // 【4.9.315】音乐页自己刷 /mstat：准备中 0.5 秒一拍、平时 1 秒一拍。
+                // 以前只靠全局 3 秒轮询（还有退出的坑）→ 机器人已经出声了 IPA 还在「正在准备」。
+                while !Task.isCancelled {
+                    await robot.refreshMusic()
+                    let ns: UInt64 = robot.preparing ? 500_000_000 : 1_000_000_000
+                    try? await Task.sleep(nanoseconds: ns)
+                }
+            }
         }
+    }
+
+    /// 【4.9.315】播放位置切换：机器人音响 / 手机本机听（AVPlayer）
+    private var playModeRow: some View {
+        HStack(spacing: 8) {
+            Image(systemName: robot.playOnRobot ? "hifispeaker.fill" : "iphone")
+                .font(.caption)
+                .foregroundStyle(Color.accentColor)
+            Text(robot.playOnRobot ? "在机器人上播放" : "在手机上播放（本机听）")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Spacer()
+            Toggle("", isOn: Binding(
+                get: { robot.playOnRobot },
+                set: { v in Task { await robot.setPlayOnRobot(v) } }
+            ))
+            .labelsHidden()
+            .scaleEffect(0.85)
+        }
+        .padding(.horizontal, 14)
+        .padding(.bottom, 4)
+    }
+
+    private var playerTitle: String {
+        if !robot.nowTitle.isEmpty { return robot.nowTitle }
+        if robot.preparing && !robot.musicPending.isEmpty { return robot.musicPending }
+        return "没有在放"
+    }
+
+    private var playerSubtitle: String {
+        if robot.preparing {
+            let done = Double(max(robot.dlDone, 0))
+            let total = Double(max(robot.dlTotal, 0))
+            if total > 0 {
+                let pct = Int(min(100, max(0, done / total * 100)))
+                return String(format: "正在下载 %d%% · %.1f / %.1f MB", pct, done / 1_048_576, total / 1_048_576)
+            }
+            if done > 0 { return String(format: "正在下载 %.1f MB", done / 1_048_576) }
+            return "正在准备…"
+        }
+        return robot.nowArtist
     }
 
     private var searchBar: some View {
@@ -138,10 +189,10 @@ struct MusicTab: View {
         VStack(spacing: 6) {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(robot.nowTitle.isEmpty ? "没有在放" : robot.nowTitle)
+                    Text(playerTitle)
                         .font(.subheadline.weight(.semibold))
                         .lineLimit(1)
-                    Text(robot.preparing ? "正在准备…" : robot.nowArtist)
+                    Text(playerSubtitle)
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
@@ -151,22 +202,34 @@ struct MusicTab: View {
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
             }
-            Slider(
-                value: Binding(
-                    get: { Double(robot.positionMs) },
-                    set: { robot.positionMs = Int($0) }
-                ),
-                in: 0...Double(max(robot.durationMs, 1)),
-                onEditingChanged: { editing in
-                    if !editing {
-                        Task { await robot.seek(toMilliseconds: robot.positionMs) }
-                    }
+            if robot.preparing {
+                // 【4.9.315】正在整首下载：进度条显示下载百分比（机器人 /mstat dlDone/dlTotal）
+                if robot.dlTotal > 0 {
+                    ProgressView(value: Double(min(robot.dlDone, robot.dlTotal)),
+                                 total: Double(robot.dlTotal))
+                        .tint(.accentColor)
+                } else {
+                    ProgressView().progressViewStyle(.linear)
                 }
-            )
+            } else {
+                Slider(
+                    value: Binding(
+                        get: { Double(robot.positionMs) },
+                        set: { robot.positionMs = Int($0) }
+                    ),
+                    in: 0...Double(max(robot.durationMs, 1)),
+                    onEditingChanged: { editing in
+                        if !editing {
+                            Task { await robot.seek(toMilliseconds: robot.positionMs) }
+                        }
+                    }
+                )
+            }
             HStack(spacing: 16) {
                 Button { Task { await robot.previous() } } label: {
                     Image(systemName: "backward.fill")
                 }
+                .disabled(!robot.playOnRobot)
                 Button { Task { await robot.togglePause() } } label: {
                     Image(systemName: robot.playing && !robot.paused ? "pause.circle.fill" : "play.circle.fill")
                         .font(.title)
@@ -174,6 +237,7 @@ struct MusicTab: View {
                 Button { Task { await robot.next() } } label: {
                     Image(systemName: "forward.fill")
                 }
+                .disabled(!robot.playOnRobot)
                 Button { Task { await robot.stopMusic() } } label: {
                     Image(systemName: "stop.fill")
                 }

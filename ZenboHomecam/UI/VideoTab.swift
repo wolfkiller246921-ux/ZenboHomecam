@@ -56,6 +56,13 @@ struct VideoTab: View {
                 await robot.loadHistory()
                 await robot.refreshVideo()
             }
+            .task {
+                // 【4.9.315】视频页自己刷 /status：1 秒一拍，机器人开始播了播放条立刻跟上
+                while !Task.isCancelled {
+                    await robot.refreshVideo()
+                    try? await Task.sleep(nanoseconds: 1_000_000_000)
+                }
+            }
         }
     }
 

@@ -56,7 +56,10 @@ final class RobotWebAPI {
         let config = URLSessionConfiguration.default
         config.httpCookieStorage = HTTPCookieStorage.shared
         config.httpShouldSetCookies = true
-        config.timeoutIntervalForRequest = 15
+        // 【4.9.315】15 → 45 秒：网易云/NAS 搜索经机器人跨网中转，慢的时候超过 15 秒，
+        // 以前 IPA 先报「请求超时」而机器人其实还在查。
+        config.timeoutIntervalForRequest = 45
+        config.timeoutIntervalForResource = 90
         session = URLSession(configuration: config)
     }
 
