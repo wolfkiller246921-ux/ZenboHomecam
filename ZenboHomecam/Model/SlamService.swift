@@ -84,6 +84,10 @@ final class SlamService: ObservableObject {
     @Published private(set) var scanning = false
     /// 已打的点，按编号顺序；第一个点是起点。
     @Published private(set) var waypoints: [Waypoint] = []
+    /// 【2026-12-17】扫描轨迹点（官方 `ah`）。机器人 `sync_wfk_scan_position_from_zenbo`
+    /// 全量推过来的，以及 `isScanOrUpdate == true` 时补的点。
+    /// ⚠️ 跟「打点」`waypoints`（官方 `ag`）是**两套**——12-17 实测机器人扫描完只发这条 wfk，不发 `sync_scan_position_*`。
+    @Published private(set) var scanTrack: [Waypoint] = []
     @Published private(set) var charging = false
     @Published private(set) var batteryLow = false
     @Published private(set) var compassOn = false
@@ -134,6 +138,18 @@ final class SlamService: ObservableObject {
     /// 罗盘转盘上人工标注的朝向（度）。等保存流程做进来后作为子图 `orientation` 上报。
     @Published var compassAngle: Double = 0
 
+    /// 【2026-12-17】保存流程阶段。官方顺序（12-17 安卓实测 13:43）：
+    /// ① 输入名字确定 → 发 `Submap_Sync::`（只写库，不结束会话）
+    /// ② 「所有地图 → 全部完成」→ 发 `Submap::`（每 1.5 秒重发）
+    /// ③ 机器人回 `hangup_via_caller` = 成功（否则 4 秒后放弃）
+    enum SavePhase: Equatable {
+        case idle
+        case namesSynced    // 已发 Submap_Sync
+        case committing     // 已发 Submap::，等 hangup_via_caller
+        case done           // 收到 hangup_via_caller：地图建立完成
+    }
+    @Published private(set) var savePhase: SavePhase = .idle
+
     /// 与上一个打点的直线距离（米）。位姿还没到手时返回 nil。
     var distanceFromLastWaypoint: Double? {
         guard let last = waypoints.last, pose.valid else { return nil }
@@ -150,6 +166,8 @@ final class SlamService: ObservableObject {
     /// 启动流程的句柄。`stop()` 必须取消它 —— 否则那个 Task 会继续往下跑，
     /// 把刚置成 `.idle` 的状态又改回 `.connecting` 并重新连 9256。
     private var startTask: Task<Void, Never>?
+    /// 【2026-12-17】`Submap::` 的重发任务（官方 CountDownTimer(3000,1500)）。stop() 里要取消。
+    private var saveResendTask: Task<Void, Never>?
 
     var isReady: Bool { stage == .ready }
 
@@ -333,12 +351,16 @@ final class SlamService: ObservableObject {
         // 先把状态落下，再关链路：否则 `link.close()` 触发的 `.idle` 会被
         // 上面的断线判断误判成“意外断开”。
         stage = .idle
+        saveResendTask?.cancel()
+        saveResendTask = nil
+        savePhase = .idle
         session?.close()
         session = nil
         link?.close()
         link = nil
         scanning = false
         waypoints.removeAll()
+        scanTrack.removeAll()
         submaps.removeAll()
         mapImage = nil
         videoTrack = nil
@@ -388,51 +410,69 @@ final class SlamService: ObservableObject {
         log("扫描打点 #\(waypoints.count)")
     }
 
-    /// 【2026-12-14】保存地图。
+    /// 【2026-12-17】保存第 1 步：把名字同步给机器人（官方 `Submap_Sync::`，官方 2118 行；12-17 13:43:06 实测）。
     ///
-    /// 官方做法（`slamremote/DirectControlFragment:2184`）：把「子图编号 + 名字 + 朝向」打包成
-    /// `Submap::[{"sid","uid","keyword","orientation"}]` 发到通道上，机器人 `syncSubmap()` 成功后
-    /// **写库并跳 `ScanActivity`** 做地图优化。注意 `b/e.java` 里就这四个字段，没有 index/bitmap。
-    ///
-    /// 两个已知约束：
-    /// 1. **没有回执**——只能靠机器人日志的 `syncSubmap success/fail` 判断，手机这边看不到。
-    /// 2. 官方自己也发**两次**（间隔 3 秒），官方代码里是个 `CountDownTimer(3000,1500)`；
-    ///    这里照做，用重发兜底。
-    ///
-    /// 返回值是给界面显示的提示语。
+    /// 官方顺序是**两步**（12-17 安卓实测）：
+    ///   ① 输名字确定 → `Submap_Sync::[{sid,uid,keyword,orientation}]` 只写库，**不结束会话**
+    ///   ② 「所有地图 → 全部完成」→ `Submap::[…]` → 机器人回 `hangup_via_caller` 才算成功
+    /// 原来这里一步直接发 `Submap::`，现在拆开。
     @discardableResult
-    func saveMap(keyword: String) -> String {
+    func syncSubmapNames(keyword: String) -> String {
         guard isReady else { return "会话没就绪，先连上再保存" }
         let name = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else { return "名字不能为空" }
+        guard let json = submapJSON(keyword: name) else {
+            return "机器人还没同步子图编号（先走两步再保存）"
+        }
+        session?.sendCommand("Submap_Sync::" + json)
+        savePhase = .namesSynced
+        log("命名同步：已发 Submap_Sync（\(name)）")
+        return "名字已同步（\(name)）。下一步到「所有地图」点「全部完成」。"
+    }
 
+    /// 【2026-12-17】保存第 2 步：全部完成 → 发 `Submap::`（官方 2184 行），
+    /// 按官方节奏 `CountDownTimer(3000,1500)` 约每 1.5 秒重发，直到机器人回 `hangup_via_caller`（官方 1488 行）。
+    /// 官方 4 秒没回执就放弃；这里不硬性放弃，只在日志里提示，由用户决定。
+    @discardableResult
+    func commitMap(keyword: String) -> String {
+        guard isReady else { return "会话没就绪，先连上再保存" }
+        let name = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return "名字不能为空" }
+        guard let json = submapJSON(keyword: name) else {
+            return "机器人还没同步子图编号（先走两步再保存）"
+        }
+        let line = "Submap::" + json
+        savePhase = .committing
+        session?.sendCommand(line)
+        log("保存：已发 Submap::（\(name)）")
+        saveResendTask?.cancel()
+        saveResendTask = Task { [weak self] in
+            for _ in 0..<2 {
+                try? await Task.sleep(nanoseconds: 1_500_000_000)
+                guard let self, !Task.isCancelled, self.isReady, self.savePhase == .committing else { return }
+                self.session?.sendCommand(line)
+                self.log("保存：重发 Submap::")
+            }
+        }
+        return "已发送保存请求（\(name)），等机器人回执…"
+    }
+
+    /// `Submap_Sync::` / `Submap::` 共用的负载：`[{sid,uid,keyword,orientation}]`
+    /// （官方 `b/e.java` 就这四个字段，没有 index/bitmap）。
+    private func submapJSON(keyword: String) -> String? {
         let rows = submaps.filter { $0.sid >= 0 && $0.uid >= 0 }
-        guard !rows.isEmpty else { return "机器人还没同步子图编号（先走两步再保存）" }
-
+        guard !rows.isEmpty else { return nil }
         let payload: [[String: Any]] = rows.map { sm in
             [
                 "sid": sm.sid,
                 "uid": sm.uid,
-                "keyword": name,
+                "keyword": keyword,
                 "orientation": Self.officialOrientation(compassAngle),
             ]
         }
         guard let data = try? JSONSerialization.data(withJSONObject: payload),
-              let json = String(data: data, encoding: .utf8) else {
-            return "打包失败"
-        }
-        let line = "Submap::" + json
-        session?.sendCommand(line)
-        log("保存：已发送（\(rows.count) 张子图，名字=\(name)）")
-        log("保存负载 \(line)")
-
-        Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 3_000_000_000)
-            guard let self, self.isReady else { return }
-            self.session?.sendCommand(line)
-            self.log("保存：已重发一次（官方同样重发，因为没回执）")
-        }
-        return "已发送保存请求（\(rows.count) 张子图 → \(name)）。机器人会写库并自己去地图优化，手机这边看不到回执。"
+              let json = String(data: data, encoding: .utf8) else { return nil }
+        return json
     }
 
     /// 度 → 官方那个弧度值：`((360 - (度 - 90)) % 360) / 360 * 2π`
@@ -558,6 +598,15 @@ final class SlamService: ObservableObject {
                 message: "请确认手机与 Zenbo 端的网络连接状态",
                 dismissCommand: nil)
             return
+        case "hangup_via_caller":
+            // 【2026-12-17】官方 `:508`：保存流程里收到它 = 机器人存完了（bg=true）→ 显示「地图建立完成」。
+            if savePhase == .committing || savePhase == .namesSynced {
+                savePhase = .done
+                log("机器人回 hangup_via_caller：地图已存（地图建立完成）")
+            } else {
+                log("机器人要求挂断（hangup_via_caller）")
+            }
+            return
         case "status_battery_charging":
             charging = true
             return
@@ -588,6 +637,18 @@ final class SlamService: ObservableObject {
             applyScanPositions(String(text.dropFirst("sync_scan_position_from_zenbo:".count)))
             return
         }
+        // 【2026-12-17】扫描轨迹点全量推送。官方 `DirectControlFragment:668~682`：
+        // 先清空 `ah` 再按同一套 `{"position x","position y","scale","index"}` 填回。
+        // 12-17 实测：新扫一张图时机器人**只发这一条 wfk**，不会发 `sync_scan_position_*`。
+        if text.hasPrefix("sync_wfk_scan_position_from_zenbo:") {
+            applyScanTrack(String(text.dropFirst("sync_wfk_scan_position_from_zenbo:".count)))
+            return
+        }
+        if text.hasPrefix("sync_no_position_from_zenbo:") {
+            // 官方 `:645` 只是置「还没定位」标志并刷新，不影响流程
+            log("机器人报：还没有定位（sync_no_position）")
+            return
+        }
 
         if text.hasPrefix("sync_zenbo_battery:") {
             let v = text.replacingOccurrences(of: "sync_zenbo_battery:", with: "")
@@ -599,6 +660,14 @@ final class SlamService: ObservableObject {
             // 这些不阻断会话，官方也只是记一行 / 提示重试，所以不弹窗、不改 stage。
             lastMessage = text
             log("机器人报错 \(text)（可重试）")
+            return
+        }
+        // 【2026-12-17】新子图建立：`{"isSubmapCreated":true,"sessionId":0,"submapKey":0}`
+        // 官方 `:829~832`：把 sessionId / submapKey 记成新子图的 sid / uid。
+        // ⚠️ 新扫的地图机器人**不会**发 `sync_data_from_zenbo`（12-17 实测 0 次），
+        //    这个 sid/uid 是保存流程（`Submap_Sync::` / `Submap::`）唯一来源。
+        if text.hasPrefix("{"), text.contains("isSubmapCreated") {
+            handleSubmapCreated(text)
             return
         }
         // 扫描进度：`{"isUpdateKeyFrameProgress":true,"current_progress":i,"total_progress":n}`
@@ -644,6 +713,11 @@ final class SlamService: ObservableObject {
             p.scale = n.doubleValue
         }
         p.valid = true
+        // 【2026-12-17】`isScanOrUpdate == true`：官方 `:731~760` 把这个点追加进 `ah`（扫描轨迹）
+        // 并把「与上一点距离」清零。12-17 实测扫描收尾时机器人会推一条 true。
+        if let flag = obj["isScanOrUpdate"] as? Bool, flag {
+            scanTrack.append(Waypoint(x: p.x, y: p.y, theta: p.theta, index: scanTrack.count + 1))
+        }
         pose = p
     }
 
@@ -729,6 +803,44 @@ final class SlamService: ObservableObject {
         pts.sort { $0.index < $1.index }
         waypoints = pts
         log("同步到 \(pts.count) 个打点")
+    }
+
+    /// 【2026-12-17】`sync_wfk_scan_position_from_zenbo:[...]` —— 扫描轨迹全量。
+    /// 官方 `:668~682`：**先清空** `ah`，再按同一套 `{"position x","position y","scale","index"}` 填回。
+    /// 和 `applyScanPositions` 唯一的区别就是写 `scanTrack`（官方 `ah`）而不是 `waypoints`（官方 `ag`）。
+    private func applyScanTrack(_ json: String) {
+        guard let data = json.data(using: .utf8),
+              let arr = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
+            log("轨迹 JSON 解不开（\(json.count) 字符）")
+            return
+        }
+        var pts: [Waypoint] = []
+        for o in arr {
+            guard let x = (o["position x"] as? NSNumber)?.doubleValue,
+                  let y = (o["position y"] as? NSNumber)?.doubleValue else { continue }
+            let i = (o["index"] as? NSNumber)?.intValue ?? (pts.count + 1)
+            pts.append(Waypoint(x: x, y: y, theta: 0, index: i))
+        }
+        pts.sort { $0.index < $1.index }
+        scanTrack = pts
+        log("同步到 \(pts.count) 个轨迹点")
+    }
+
+    /// 【2026-12-17】`{"isSubmapCreated":true,"sessionId":0,"submapKey":0}`
+    /// 官方 `:829~832`：把 `sessionId` 记进 `ac`、`submapKey` 记进 `ad`。
+    /// 新扫一张图时机器人不发 `sync_data_from_zenbo`，这里是 sid/uid 的唯一来源。
+    private func handleSubmapCreated(_ json: String) {
+        guard let data = json.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
+        let sid = (obj["sessionId"] as? NSNumber)?.intValue ?? 0
+        let uid = (obj["submapKey"] as? NSNumber)?.intValue ?? 0
+        if let at = submaps.firstIndex(where: { $0.sid < 0 && $0.uid < 0 }) {
+            submaps[at].sid = sid
+            submaps[at].uid = uid
+        } else if !submaps.contains(where: { $0.sid == sid && $0.uid == uid }) {
+            submaps.append(Submap(index: submaps.count, sid: sid, uid: uid))
+        }
+        log("子图已建立：sid=\(sid) uid=\(uid)（现有 \(submaps.count) 张）")
     }
 
     // MARK: - 图片

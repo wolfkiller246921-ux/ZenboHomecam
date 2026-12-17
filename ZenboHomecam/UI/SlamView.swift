@@ -12,7 +12,9 @@ import UIKit
 ///   所以这一层用地图大图代替，等视频接进来换成视频层即可。
 /// - 官方 150/200/250/300cm 四个数字由代码按实时距离切显隐，**触发阈值没拆到**（见规格书 §9.4），
 ///   这里当静态透视刻度画，不声称是实时值。
-/// - 「完成建图」按钮先置灰：保存/命名流程（`Submap::` + sid/uid 记账）还没接入。
+/// - ~~「完成建图」按钮先置灰：保存/命名流程还没接入~~。
+///   【2026-12-17】已接官方两步：命名（`Submap_Sync::`）→「所有地图 → 全部完成」（`Submap::`）→
+///   等机器人回 `hangup_via_caller` → 弹「地图建立完成」。见 `saveSheet`。
 /// - 精准/普通模式弹窗不做（已确认它只改本地"打点过密"提示阈值 1.5m→3.0m）。
 ///
 /// ⚠️ 本页**不要**再套 `NavigationStack`：入口是 `MoreTab` 里的 `NavigationLink`，外层已有栈。
@@ -35,9 +37,17 @@ struct SlamView: View {
         var id: String { rawValue }
     }
     @State private var showCompass = false
-    /// 保存流程：输入名字 → slam.saveMap() → 显示结果
+    /// 保存流程（2026-12-17 改为官方两步）：命名（Submap_Sync）→ 所有地图（全部完成 → Submap::）→ 等 hangup_via_caller
     @State private var roomName = ""
     @State private var saveResult: String?
+    /// 命名已同步（= 面板从「地图命名」翻到「所有地图」）
+    @State private var named = false
+    /// 「完成所有地图建立」确认弹窗
+    @State private var showFinishConfirm = false
+    /// 收到 hangup_via_caller 后弹「地图建立完成」
+    @State private var showMapDoneAlert = false
+    /// 地图已建立完成（面板切到收尾页：标注自检）
+    @State private var mapFinished = false
     /// 保存后「标注做完了没」的自检结果（读机器人房间库）
     @State private var roomCheck: SlamService.RoomCheck?
     @State private var checkingRooms = false
@@ -531,13 +541,14 @@ struct SlamView: View {
         .opacity(slam.mapImage == nil ? 0 : 1)
     }
 
-    // MARK: - 左上：完成建图（保存流程未接入，先置灰）
+    // MARK: - 左上：完成建图
 
     private var finishButton: some View {
-        // 【2026-12-14】接上保存流程：点它 → 输入房间名 → 发 `Submap::` 给机器人。
-        // 官方同样是「输入名字 → 发包 → 机器人写库并跳地图优化」。
+        // 【2026-12-17】官方两步：命名（Submap_Sync）→ 所有地图（全部完成 → Submap::）→ 等 hangup_via_caller
         Button {
             saveResult = nil
+            named = false
+            mapFinished = false
             if roomName.isEmpty { roomName = "房间1" }
             sheet = .save
         } label: {
@@ -554,7 +565,7 @@ struct SlamView: View {
         .buttonStyle(.plain)
         .disabled(!slam.isReady)
         .opacity(slam.isReady ? 1 : 0.35)
-        .accessibilityHint("输入房间名后保存；机器人会写库并跳地图优化")
+        .accessibilityHint("输入房间名 → 所有地图 → 全部完成；机器人回 hangup_via_caller 才算保存成功")
     }
 
     private func roomSummary(_ rc: SlamService.RoomCheck) -> String {
@@ -583,12 +594,11 @@ struct SlamView: View {
     private var saveSheet: some View {
         NavigationStack {
             Form {
-                if let result = saveResult {
+                if mapFinished {
+                    // —— 收尾：机器人已回 hangup_via_caller ——
                     Section {
-                        Text(result).font(.callout)
-                    }
-                    Section {
-                        Text("接下来机器人会自己去「地图优化」。优化完还要在机器人自己的屏幕上做校正、标房间、标门，那张图才能真正用来导航。")
+                        Text("地图建立完成").font(.headline)
+                        Text("请使用 Zenbo 对地图进行标记与校正。")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                     }
@@ -617,44 +627,110 @@ struct SlamView: View {
                         }
                         .disabled(checkingRooms || (roomCheck?.count ?? 0) == 0)
                     }
-                } else {
+                } else if !named {
+                    // —— 第 1 步：命名（官方「地图命名」弹窗；确认 → Submap_Sync）——
                     Section("给这次扫的地图起个名字") {
                         TextField("例如：客厅", text: $roomName)
                     }
                     Section {
-                        Text("保存后机器人会把地图写进自己的库。这一步**没有回执**：手机只能确认「已发出」，存没存上要看机器人屏幕有没有跳到优化界面。")
+                        Text("点「下一步」把名字同步给机器人（官方 Submap_Sync）；再在「所有地图」点「全部完成」，机器人收到 Submap:: 才会写库。")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                    if let result = saveResult {
+                        Section { Text(result).font(.callout) }
+                    }
+                } else {
+                    // —— 第 2 步：所有地图（官方「所有地图」页；全部完成 → Submap::）——
+                    Section("所有地图") {
+                        ForEach(Array(slam.submaps.enumerated()), id: \.element.id) { idx, sm in
+                            HStack {
+                                Text(String(format: "%02d", idx + 1)).monospacedDigit()
+                                Text(sm.keyword.isEmpty ? roomName + "的地图" : sm.keyword)
+                                Spacer()
+                                if sm.sid >= 0 && sm.uid >= 0 {
+                                    Text("sid \(sm.sid) · uid \(sm.uid)")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                        if slam.submaps.isEmpty {
+                            Text("机器人还没报「子图已建立」（isSubmapCreated），先等它扫出第一块再保存。")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    if let result = saveResult {
+                        Section { Text(result).font(.callout) }
+                    }
+                    Section {
+                        Text(slam.savePhase == .committing
+                             ? "已发 Submap::，等机器人回 hangup_via_caller…"
+                             : "点「全部完成」→ 确认 → 发 Submap:: 给机器人，它回 hangup_via_caller 才算保存成功。")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                     }
                 }
             }
-            .navigationTitle("保存地图")
+            .navigationTitle(mapFinished ? "地图建立完成" : (named ? "所有地图" : "地图命名"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    if saveResult == nil {
-                        Button("取消") { sheet = nil }
+                    if !named {
+                        Button("取消") {
+                            saveResult = nil
+                            sheet = nil
+                        }
+                    } else if mapFinished {
+                        Button("关闭") {
+                            resetSaveState()
+                            dismiss()
+                        }
                     }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    if saveResult == nil {
-                        Button("保存") {
-                            saveResult = slam.saveMap(keyword: roomName)
+                    if !named {
+                        Button("下一步") {
+                            let r = slam.syncSubmapNames(keyword: roomName)
+                            saveResult = r
+                            if slam.savePhase == .namesSynced { named = true }
                         }
-                    } else {
-                        Button("完成") {
-                            let ok = saveResult?.hasPrefix("已发送") == true
-                            sheet = nil
-                            saveResult = nil
-                            if ok {
-                                slam.stop()
-                                dismiss()
-                            }
-                        }
+                    } else if !mapFinished {
+                        Button("全部完成") { showFinishConfirm = true }
                     }
                 }
             }
+            .alert("完成所有地图建立", isPresented: $showFinishConfirm) {
+                Button("取消", role: .cancel) { }
+                Button("确认") {
+                    saveResult = slam.commitMap(keyword: roomName)
+                }
+            } message: {
+                Text("是否已建立家中所有的地图，按下确定后将无法再修改")
+            }
+            .alert("地图建立完成", isPresented: $showMapDoneAlert) {
+                Button("确认") {
+                    mapFinished = true
+                    slam.stop()
+                }
+            } message: {
+                Text("请使用 Zenbo 对地图进行标记与校正")
+            }
+            .onChange(of: slam.savePhase) { _, phase in
+                if phase == .done { showMapDoneAlert = true }
+            }
         }
+    }
+
+    /// 保存面板收尾复位（取消/关闭都要清，否则下次打开还停在上次状态）
+    private func resetSaveState() {
+        named = false
+        mapFinished = false
+        saveResult = nil
+        showFinishConfirm = false
+        showMapDoneAlert = false
+        sheet = nil
     }
 
     // MARK: - 左上：距上一个点
