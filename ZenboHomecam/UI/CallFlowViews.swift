@@ -306,15 +306,11 @@ struct VideoCallScreen: View {
     }
 }
 
-/// Read-only map. `/mapstart`, `/mapstop` and `/maprescan` are never called.
+/// 地图快照页（只读）。旧 8765 链路的 `/mapstart /mapstop /mapmark /mapmove` 已不再从这里调用；
+/// 建图请走「更多 → 地图 / 建图」的官方 9256 流程（SlamView）。
 struct MapSheet: View {
     @EnvironmentObject private var robot: RobotService
-    @EnvironmentObject private var more: MoreService
     @Environment(\.dismiss) private var dismiss
-
-    @State private var note = ""
-    @State private var confirmingStart = false
-    @State private var confirmingStop = false
 
     private var stat: MapStatInfo { robot.mapStatInfo }
 
@@ -325,17 +321,11 @@ struct MapSheet: View {
                     mapCard
                     statusCard
                     if stat.errCode != 0 { errorCard }
-                    if stat.running { runningCard } else { idleCard }
-                    if !note.isEmpty {
-                        Text(note)
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
+                    snapshotNote
                 }
                 .padding()
             }
-            .navigationTitle("地图")
+            .navigationTitle("地图快照（旧）")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -351,18 +341,6 @@ struct MapSheet: View {
             }
         }
         .task { await refreshAll() }
-        .alert("开始建图？", isPresented: $confirmingStart) {
-            Button("开始", role: .destructive) { run("/mapstart") }
-            Button("取消", role: .cancel) {}
-        } message: {
-            Text("建图期间机器人要走动。请先拔掉充电线、把地面清空、人在旁边看着。")
-        }
-        .alert("停止并保存？", isPresented: $confirmingStop) {
-            Button("停止", role: .destructive) { run("/mapstop") }
-            Button("取消", role: .cancel) {}
-        } message: {
-            Text("停止后这一版地图就定稿了，保存到机器人 /sdcard/.slammap。")
-        }
     }
 
     // MARK: 地图
@@ -447,89 +425,21 @@ struct MapSheet: View {
         .background(Color.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
     }
 
-    // MARK: 控制
+    // MARK: 说明（只读页，不再放建图控制）
 
-    private var idleCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Button {
-                confirmingStart = true
-            } label: {
-                Label("开始建图", systemImage: "map")
-                    .frame(maxWidth: .infinity)
-            }
-            .buttonStyle(.borderedProminent)
-            .disabled(robot.mapBusy)
-
-            Text("开始后机器人不会自己走，也不会出声——所以要在这里让它动起来，或者直接用手机看家页的行走键带它走一圈。走一段（1.5 米内）就按一次「打点」，关键帧攒够了地图才会成形。")
+    private var snapshotNote: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Label("只看，不建图", systemImage: "eye")
+                .font(.callout.weight(.medium))
+            Text("这里显示机器人上一次的地图快照和位姿（旧 8765 链路）。建图请到「更多 → 地图 / 建图」走官方流程（扫描 → 命名 → 保存）。")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-
-            Text("房间列表 \(stat.planningCount) 个 · 建完要回来做标记与校正")
+            Text("房间列表 \(stat.planningCount) 个")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
-    }
-
-    private var runningCard: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 10) {
-                Button {
-                    run("/mapmark")
-                } label: {
-                    Label("打点", systemImage: "mappin.and.ellipse")
-                        .frame(maxWidth: .infinity)
-                }
-                Button {
-                    run("/mapsub")
-                } label: {
-                    Label("新分区", systemImage: "square.split.2x1")
-                        .frame(maxWidth: .infinity)
-                }
-            }
-            .buttonStyle(.bordered)
-            .disabled(robot.mapBusy)
-
-            Button(role: .destructive) {
-                confirmingStop = true
-            } label: {
-                Label("完成并保存", systemImage: "checkmark.circle")
-                    .frame(maxWidth: .infinity)
-            }
-            .buttonStyle(.bordered)
-            .disabled(robot.mapBusy)
-
-            if stat.driveArmed {
-                movementCard
-            } else {
-                Text("要在这里遥控它走，先在遥控页打开「允许移动」总闸。")
-                    .font(.caption)
-                    .foregroundStyle(.orange)
-            }
-        }
-    }
-
-    /// 走动：点一下走 0.5 秒（机器人侧 Drive 有 1.2 秒看门狗 + 单次最长 3 秒）。
-    private var movementCard: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("走动（点一下走一小步，随时可停）")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            HStack(spacing: 10) {
-                ForEach([("f", "前"), ("b", "后"), ("l", "左"), ("r", "右")], id: \.0) { item in
-                    Button(item.1) {
-                        run("/mapmove", form: ["d": item.0], stopAfter: true)
-                    }
-                    .buttonStyle(.bordered)
-                    .disabled(robot.mapBusy)
-                }
-                Button("停") {
-                    run("/mapmove", form: ["d": "s"])
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(robot.mapBusy)
-            }
-        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     // MARK: 动作
@@ -537,26 +447,6 @@ struct MapSheet: View {
     private func refreshAll() async {
         await robot.loadMapStat()
         await robot.loadColoredMap()
-    }
-
-    private func run(_ path: String, form: [String: String] = [:], stopAfter: Bool = false) {
-        Task {
-            note = await robot.mapAction(path, form: form)
-            // 【2026-12-10】建图开始/停止时机器人**一点反馈都没有**，
-            // 只有角落里一行小字，用户会以为"点了没反应"。这里让它开口说一句。
-            switch path {
-            case "/mapstart":
-                _ = await more.runSkill("say", text: "好，开始建图了。走远一点就按一下打点。")
-            case "/mapstop":
-                _ = await more.runSkill("say", text: "建图已停止并保存。")
-            default:
-                break
-            }
-            if stopAfter {
-                try? await Task.sleep(nanoseconds: 500_000_000)
-                _ = await robot.mapAction("/mapmove", form: ["d": "s"])
-            }
-        }
     }
 }
 
