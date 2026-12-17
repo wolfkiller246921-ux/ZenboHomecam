@@ -47,6 +47,17 @@ struct MoreTab: View {
                             "灯效、表情、动作、状态与家庭日报，一键调用"
                         )
                     }
+                    // 【0.6.35】家人人脸库管理页（官方本地人脸库，不上云）。
+                    NavigationLink {
+                        FamilyFacesView()
+                    } label: {
+                        entry(
+                            "person.2.fill",
+                            .pink,
+                            "家人人脸",
+                            "录入家人、查看人脸库（存机器人本地）"
+                        )
+                    }
                     NavigationLink {
                         ParentalView()
                     } label: {

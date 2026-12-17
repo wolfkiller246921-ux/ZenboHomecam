@@ -97,6 +97,7 @@ struct PlaygroundView: View {
     var body: some View {
         List {
             statusSection
+            visionSection
             lightsSection
             facesSection
             actionsSection
@@ -141,6 +142,46 @@ struct PlaygroundView: View {
         } footer: {
             Text("电量、充电、是否可移动与底盘诊断；和语音里问「你还有多少电」同一来源。")
         }
+    }
+
+    // MARK: 视觉
+
+    private var visionSection: some View {
+        Section {
+            HStack(spacing: 8) {
+                visionButton(op: "height", title: "量身高", icon: "ruler")
+                visionButton(op: "face", title: "看表情", icon: "face.smiling")
+                visionButton(op: "gesture", title: "看手势", icon: "hand.point.up.left")
+            }
+            .padding(.vertical, 2)
+        } header: {
+            Text("视觉（需要人站在机器人镜头前）")
+        } footer: {
+            Text("量身高/看表情/看手势走官方视觉服务，每次要等几秒；结果会显示在最上方的「上一次」里。")
+        }
+    }
+
+    private func visionButton(op: String, title: String, icon: String) -> some View {
+        Button {
+            run(key: "vision-\(op)") {
+                await more.playgroundVision(op)
+            }
+        } label: {
+            VStack(spacing: 4) {
+                if busyKey == "vision-\(op)" {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Image(systemName: icon).font(.body)
+                }
+                Text(title).font(.caption.weight(.medium))
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 8)
+            .background(Color.teal.opacity(0.12), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .foregroundStyle(.teal)
+        }
+        .buttonStyle(.plain)
+        .disabled(busyKey == "vision-\(op)")
     }
 
     // MARK: 灯光

@@ -25,6 +25,12 @@ struct SkillGroup: Identifiable, Equatable {
     var id: String { name }
 }
 
+/// 【0.6.35】官方本地人脸库的一条（id 是回执键，含义等实际录入后确认）。
+struct FamilyFaceItem: Identifiable, Equatable {
+    let id: String
+    let value: Int
+}
+
 /// 相册里的一张。缩略图和原图是同一个文件 —— 假云端不上传 thumbnail
 /// （`thumb` 字段恒为字符串 "null"），所以这里只有原图。
 struct PhotoItem: Identifiable, Equatable {
@@ -685,6 +691,135 @@ final class MoreService: ObservableObject {
             dailyText = text.isEmpty ? "今天还没有对话记录" : text
         } catch {
             dailyText = "生成失败：\(error.localizedDescription)"
+        }
+    }
+
+    // MARK: 互动页 · 视觉（量身高 / 看表情 / 看手势）
+
+    @discardableResult
+    func playgroundVision(_ op: String) async -> String {
+        guard let api else { return "还没连上机器人 8765" }
+        do {
+            let result = try await api.get("/vision", query: ["op": op])
+            let ok = result["ok"] as? Bool ?? false
+            var lines: [String] = []
+            let msg = result["msg"] as? String ?? ""
+            if !msg.isEmpty { lines.append(msg) }
+            if op == "height", let h = result["height"] as? String, let v = Double(h) {
+                if msg.isEmpty {
+                    let cm = v < 3 ? v * 100 : v
+                    lines.append("量到的身高约 \(Int(cm.rounded())) 厘米")
+                }
+            } else if op == "face" {
+                let items = result["items"] as? [[String: Any]] ?? []
+                for (i, it) in items.enumerated() {
+                    let em = String(describing: it["emotion"] ?? "-")
+                    let gz = it["gaze"] as? String ?? "-"
+                    let hc = String(describing: it["headPoseConf"] ?? "-")
+                    let cand = it["candidate"] as? Bool ?? false
+                    lines.append("第\(i + 1)张脸：情绪值 \(em)，凝视 \(gz)，头姿置信 \(hc)" + (cand ? "（候选）" : ""))
+                }
+            } else if op == "gesture" {
+                if let hv = result["hasValue"] as? Bool, hv {
+                    let px = String(describing: result["px"] ?? "-")
+                    let py = String(describing: result["py"] ?? "-")
+                    let pz = String(describing: result["pz"] ?? "-")
+                    lines.append("三维点 x=\(px) y=\(py) z=\(pz)")
+                }
+            }
+            if lines.isEmpty { lines.append(ok ? "完成" : "没成功") }
+            playgroundMessage = lines.joined(separator: "\n")
+            return playgroundMessage
+        } catch {
+            playgroundMessage = "没成功：\(error.localizedDescription)"
+            return playgroundMessage
+        }
+    }
+
+    // MARK: 家人人脸库（官方本地 .faceData，不上云）
+
+    @Published var faceList: [FamilyFaceItem] = []
+    @Published var faceListMessage = ""
+    @Published var faceListLoading = false
+    @Published var faceEnrollState = ""
+    @Published var faceEnrollRunning = false
+
+    func refreshFaceList() async {
+        guard let api else {
+            faceListMessage = "还没连上机器人 8765"
+            return
+        }
+        faceListLoading = true
+        defer { faceListLoading = false }
+        do {
+            let result = try await api.get("/vface/list", query: ["refresh": "1"])
+            let raw = result["items"] as? [[String: Any]] ?? []
+            faceList = raw.compactMap { item in
+                guard let id = item["id"] as? String else { return nil }
+                let value = item["value"] as? Int ?? 0
+                return FamilyFaceItem(id: id, value: value)
+            }
+            faceListMessage = result["msg"] as? String ?? ""
+        } catch {
+            faceListMessage = "读取失败：\(error.localizedDescription)"
+        }
+    }
+
+    @discardableResult
+    func enrollFace(_ name: String) async -> String {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            faceEnrollState = "先填称呼（如 甜馨 / 爸爸 / 妈妈）"
+            return faceEnrollState
+        }
+        guard let api else { return "还没连上机器人 8765" }
+        do {
+            let result = try await api.get("/vface/enroll", query: ["name": trimmed, "mode": "nopose"])
+            let ok = result["ok"] as? Bool ?? false
+            let msg = result["msg"] as? String ?? (ok ? "已开始录入" : "开始失败")
+            faceEnrollState = msg
+            if ok { faceEnrollRunning = true }
+            return msg
+        } catch {
+            faceEnrollState = "开始失败：\(error.localizedDescription)"
+            return faceEnrollState
+        }
+    }
+
+    func refreshFaceStat() async {
+        guard let api else { return }
+        do {
+            let result = try await api.get("/vface/stat")
+            let name = result["name"] as? String ?? ""
+            let enrolling = result["enrolling"] as? Bool ?? false
+            let progress = result["progress"] as? Double ?? 0
+            let finished = result["finished"] as? Bool ?? false
+            let error = result["error"] as? String ?? ""
+            faceEnrollRunning = enrolling
+            let pct = Int((progress <= 1.0 ? progress * 100 : progress).rounded())
+            var parts: [String] = []
+            if !name.isEmpty { parts.append("「\(name)」") }
+            parts.append(enrolling ? "录入中 \(pct)%" : (finished ? "已结束（\(pct)%）" : "空闲"))
+            if !error.isEmpty { parts.append("错误：\(error)") }
+            faceEnrollState = parts.joined(separator: " · ")
+        } catch {
+            faceEnrollState = "读进度失败：\(error.localizedDescription)"
+        }
+    }
+
+    @discardableResult
+    func deleteFace(_ id: String) async -> String {
+        guard let api else { return "还没连上机器人 8765" }
+        do {
+            let result = try await api.get("/vface/delete", query: ["id": id])
+            let ok = result["ok"] as? Bool ?? false
+            let msg = result["msg"] as? String ?? (ok ? "已发送删除" : "删除失败")
+            faceListMessage = msg
+            await refreshFaceList()
+            return msg
+        } catch {
+            faceListMessage = "删除失败：\(error.localizedDescription)"
+            return faceListMessage
         }
     }
 
