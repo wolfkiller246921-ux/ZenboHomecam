@@ -36,6 +36,17 @@ struct MoreTab: View {
                             "讲故事、跟着我、闹钟、音量亮度…"
                         )
                     }
+                    // 【0.6.34】互动页：灯效/表情/动作/状态/日报的按键入口。
+                    NavigationLink {
+                        PlaygroundView()
+                    } label: {
+                        entry(
+                            "hand.tap.fill",
+                            .indigo,
+                            "互动",
+                            "灯效、表情、动作、状态与家庭日报，一键调用"
+                        )
+                    }
                     NavigationLink {
                         ParentalView()
                     } label: {

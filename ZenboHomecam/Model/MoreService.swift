@@ -598,6 +598,96 @@ final class MoreService: ObservableObject {
     // 机器人的 root 通道 setprop debug.rootcmd 只有 shell 能触发，普通 app uid 被拒（实测 rc=1），
     // 官方推送指令表里也没有 poweroff/reboot。与其放两个点了没用的按钮，不如不做。
 
+    // MARK: 互动页（0.6.34：灯效 / 表情 / 动作 / 状态 / 日报）
+
+    @Published var playgroundMessage = ""
+    @Published var dailyText = ""
+    @Published var dailyLoading = false
+    @Published var statusText = ""
+    @Published var statusLoading = false
+
+    @discardableResult
+    func playgroundLight(fx: String, side: String = "both", color: String? = nil) async -> String {
+        guard let api else { return "还没连上机器人 8765" }
+        do {
+            var q: [String: String] = ["fx": fx, "side": side]
+            if let color, !color.isEmpty { q["color"] = color }
+            let result = try await api.get("/lights", query: q)
+            let ok = result["ok"] as? Bool ?? false
+            let msg = result["msg"] as? String ?? (ok ? "好了" : "没成功")
+            playgroundMessage = msg
+            return msg
+        } catch {
+            playgroundMessage = "没成功：\(error.localizedDescription)"
+            return playgroundMessage
+        }
+    }
+
+    @discardableResult
+    func playgroundFace(_ face: String) async -> String {
+        guard let api else { return "还没连上机器人 8765" }
+        do {
+            let result = try await api.post("/face", form: ["face": face])
+            let ok = result["ok"] as? Bool ?? false
+            let msg = ok ? "表情已切换：\(face)" : (result["msg"] as? String ?? "没成功")
+            playgroundMessage = msg
+            return msg
+        } catch {
+            playgroundMessage = "没成功：\(error.localizedDescription)"
+            return playgroundMessage
+        }
+    }
+
+    @discardableResult
+    func playgroundAction(_ name: String) async -> String {
+        guard let api else { return "还没连上机器人 8765" }
+        do {
+            let result = try await api.get("/action", query: ["name": name])
+            let ok = result["ok"] as? Bool ?? false
+            let say = result["say"] as? String ?? ""
+            let msg = ok ? "动作已下发（\(name)）" : "没成功：\(say.isEmpty ? "机器人没接住" : say)"
+            playgroundMessage = msg
+            return msg
+        } catch {
+            playgroundMessage = "没成功：\(error.localizedDescription)"
+            return playgroundMessage
+        }
+    }
+
+    func refreshRobotStatus() async {
+        guard let api else {
+            statusText = "还没连上机器人 8765"
+            return
+        }
+        statusLoading = true
+        defer { statusLoading = false }
+        do {
+            let result = try await api.get("/robotstatus")
+            let battery = result["battery"] as? String ?? ""
+            let motion = result["motion"] as? String ?? ""
+            let text = [battery, motion].filter { !$0.isEmpty }.joined(separator: "\n")
+            statusText = text.isEmpty ? "机器人没返回状态" : text
+        } catch {
+            statusText = "读取失败：\(error.localizedDescription)"
+        }
+    }
+
+    func refreshDaily() async {
+        guard let api else {
+            dailyText = "还没连上机器人 8765"
+            return
+        }
+        dailyLoading = true
+        defer { dailyLoading = false }
+        do {
+            let result = try await api.get("/daily")
+            let text = result["text"] as? String ?? ""
+            dailyText = text.isEmpty ? "今天还没有对话记录" : text
+        } catch {
+            dailyText = "生成失败：\(error.localizedDescription)"
+        }
+    }
+
     // MARK: 底层请求（假云端 443，自签证书）
 
     private func cloudRequest(
