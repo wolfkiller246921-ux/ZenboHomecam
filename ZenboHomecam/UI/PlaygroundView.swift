@@ -11,6 +11,9 @@ struct PlaygroundView: View {
 
     @State private var side = "both"
     @State private var busyKey = ""
+    /// 【0.6.37】当前选中的颜色：点颜色会记住，点呼吸/闪烁/跑马时带上它
+    ///（之前效果按钮没传 color，后端按默认冰蓝渲染，所以选好颜色点跑马还是蓝的）
+    @State private var selectedColorHex = "00B4FF"
 
     private struct EffectItem: Identifiable {
         let fx: String
@@ -81,7 +84,6 @@ struct PlaygroundView: View {
     private let actions: [ActionItem] = [
         .init(name: "nod", title: "点头"),
         .init(name: "shake_head", title: "摇头"),
-        .init(name: "shake_head_2", title: "摇头2"),
         .init(name: "head_up_1", title: "抬头"),
         .init(name: "head_down_1", title: "低头"),
     ]
@@ -193,7 +195,8 @@ struct PlaygroundView: View {
                 ForEach(effects) { item in
                     Button {
                         run(key: "light-\(item.fx)") {
-                            await more.playgroundLight(fx: item.fx, side: side)
+                            await more.playgroundLight(fx: item.fx, side: side,
+                                                       color: item.fx == "off" ? nil : selectedColorHex)
                         }
                     } label: {
                         Text(item.name)
@@ -216,6 +219,7 @@ struct PlaygroundView: View {
                 HStack(spacing: 12) {
                     ForEach(colors) { c in
                         Button {
+                            selectedColorHex = c.hex
                             run(key: "color-\(c.hex)") {
                                 await more.playgroundLight(fx: "static", side: side, color: c.hex)
                             }
@@ -223,7 +227,12 @@ struct PlaygroundView: View {
                             Circle()
                                 .fill(c.color)
                                 .frame(width: 30, height: 30)
-                                .overlay(Circle().stroke(Color.primary.opacity(0.18), lineWidth: 1))
+                                .overlay(
+                                    Circle().stroke(
+                                        selectedColorHex == c.hex ? ZTheme.brand : Color.primary.opacity(0.18),
+                                        lineWidth: selectedColorHex == c.hex ? 3 : 1
+                                    )
+                                )
                                 .overlay {
                                     if busyKey == "color-\(c.hex)" { ProgressView().controlSize(.mini) }
                                 }
@@ -237,7 +246,7 @@ struct PlaygroundView: View {
         } header: {
             Text("底座灯光")
         } footer: {
-            Text("点颜色=常亮显示该颜色；点效果=按当前所选左右灯播放。这台机器人的灯固件只支持常亮/呼吸/闪烁/跑马/关灯（彩虹/星空等是新一代固件的，这台不认）。")
+            Text("点颜色=常亮显示该颜色并记住它；再点呼吸/闪烁/跑马会用这个颜色播放。这台机器人的灯固件只支持常亮/呼吸/闪烁/跑马/关灯（彩虹/星空等是新一代固件的，这台不认）。")
         }
     }
 
@@ -318,7 +327,7 @@ struct PlaygroundView: View {
         } header: {
             Text("动作（只放头部类）")
         } footer: {
-            Text("点头/摇头/抬头/低头，不会让机器人走动，都会自己结束。已去掉「晃头」（那是循环动作停不下来）。万一动作停不住，点红色「停止动作」。")
+            Text("点头/摇头/抬头/低头，不会让机器人走动，都会自己结束。已去掉「晃头」（循环动作停不下来）和看不出区别的「摇头2」。万一动作停不住，点红色「停止动作」。")
         }
     }
 
