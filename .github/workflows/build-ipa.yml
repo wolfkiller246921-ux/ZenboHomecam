@@ -18,7 +18,7 @@ on:
       - main
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   ipa:
@@ -214,3 +214,12 @@ jobs:
           path: ${{ env.IPA_NAME }}
           retention-days: 14
           if-no-files-found: error
+
+      # IPA 构建产物同时挂成 release 资产（artifact 下载需要登录；公开仓库的 release 免登录可取）
+      - name: Publish release asset
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ipa-${{ env.IPA_NAME }}
+          name: ${{ env.IPA_NAME }}
+          body: Unsigned IPA ${{ env.IPA_NAME }} (AltStore re-sign)
+          files: ${{ env.IPA_NAME }}
