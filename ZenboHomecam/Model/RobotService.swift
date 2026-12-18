@@ -106,12 +106,22 @@ final class RobotService: ObservableObject {
     private var heartbeatTask: Task<Void, Never>?
     private let player = AVPlayer()
 
+    /// 【0.6.38】内置机器人 8765 默认网页密码：新装的 IPA 不用手填密码。
+    /// 只在「没存过 / 还是老默认 1234」时使用；用户自己改过密码仍以保存的为准。
+    static let defaultPassword = "tianlichao1218"
+
     init() {
         let defaults = UserDefaults.standard
         host = defaults.string(forKey: "robotweb.host2") ?? "192.168.1.137"
         let savedPort = defaults.integer(forKey: "robotweb.port")
         port = savedPort == 0 ? 8765 : savedPort
-        password = defaults.string(forKey: "robotweb.pw") ?? "1234"
+        let savedPw = defaults.string(forKey: "robotweb.pw") ?? ""
+        if savedPw.isEmpty || savedPw == "1234" {
+            password = Self.defaultPassword
+            defaults.set(Self.defaultPassword, forKey: "robotweb.pw")
+        } else {
+            password = savedPw
+        }
         if defaults.object(forKey: "robotweb.playOnRobot") != nil {
             playOnRobot = defaults.bool(forKey: "robotweb.playOnRobot")
         }
@@ -162,7 +172,8 @@ final class RobotService: ObservableObject {
             let result = try await api!.login(password: password)
             guard (result["ok"] as? Bool) == true else {
                 connected = false
-                message = "登录被拒（密码不对？）"
+                let serverMsg = result["msg"] as? String ?? "密码不对"
+                message = "密码错误：机器人拒绝了当前「网页密码」（\(serverMsg)）。去 设置 → 机器人服务 核对；连续错 6 次会被锁 5 分钟"
                 return
             }
             connected = true
@@ -172,9 +183,25 @@ final class RobotService: ObservableObject {
             await refreshMusic()
             await refreshVideo()
             startPolling()
+        } catch let e as WebError where e.httpStatus == 429 {
+            connected = false
+            message = "登录被临时锁定（不是网络问题）：\(e.message)。密码连续输错太多次，等 5 分钟后再点「连接」"
+        } catch let e as WebError {
+            connected = false
+            message = "机器人返回异常：\(e.message)"
+        } catch let e as URLError {
+            connected = false
+            switch e.code {
+            case .timedOut:
+                message = "机器人没有响应（连接超时）：确认手机和机器人在同一 Wi-Fi、机器人已开机"
+            case .cannotConnectToHost, .cannotFindHost, .networkConnectionLost, .notConnectedToInternet:
+                message = "连不上机器人服务器：网络不通，或机器人 8765 服务没开"
+            default:
+                message = "连不上机器人服务器（网络问题）：\(e.localizedDescription)"
+            }
         } catch {
             connected = false
-            message = "连不上 \(host):\(port)：\(error.localizedDescription)"
+            message = "连不上机器人：\(error.localizedDescription)"
         }
     }
 

@@ -33,7 +33,7 @@ struct RobotServiceSettingsView: View {
             } header: {
                 Text("地址")
             } footer: {
-                Text(robot.message)
+                Text("密码已内置（新装不用手填）；只有自己改过机器人网页密码才需要在这里改。\n\(robot.message)")
                     .foregroundStyle(robot.connected ? .green : .secondary)
             }
 

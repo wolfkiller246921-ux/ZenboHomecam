@@ -2,8 +2,13 @@ import Foundation
 
 struct WebError: LocalizedError {
     let message: String
+    /// 非 nil 表示服务端返回了非 200 状态码（401 会话失效 / 429 密码输错被锁 / 其它 HTTP）
+    let httpStatus: Int?
     var errorDescription: String? { message }
-    init(_ message: String) { self.message = message }
+    init(_ message: String, status: Int? = nil) {
+        self.message = message
+        self.httpStatus = status
+    }
 }
 
 struct Song: Identifiable, Equatable {
@@ -128,13 +133,26 @@ final class RobotWebAPI {
         // 用记住的密码重登一次，再把原请求重发一次；只重试一次，避免死循环。
         if http.statusCode == 401 {
             if retryOn401, let pw = lastPassword {
-                _ = try? await login(password: pw)
-                return try await send(text, method: method, body: body, retryOn401: false)
+                if let r = try? await login(password: pw), (r["ok"] as? Bool) == true {
+                    return try await send(text, method: method, body: body, retryOn401: false)
+                }
+                throw WebError("登录已失效，自动重登没成功（密码错了，或被机器人临时锁定）", status: 401)
             }
-            throw WebError("机器人服务需要重新登录")
+            throw WebError("机器人服务需要重新登录", status: 401)
         }
 
-        guard http.statusCode == 200 else { throw WebError("HTTP \(http.statusCode)") }
+        guard http.statusCode == 200 else {
+            // 把机器人返回的 JSON 里的中文 msg 带出来：429=密码连续输错被临时锁定，
+            // 而不是笼统的 "HTTP 429"（看不出是密码问题还是网络问题）
+            var serverMsg: String?
+            if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                serverMsg = obj["msg"] as? String
+            }
+            if http.statusCode == 429 {
+                throw WebError(serverMsg ?? "密码错误次数过多，请 5 分钟后再试", status: 429)
+            }
+            throw WebError(serverMsg ?? "机器人返回错误 HTTP \(http.statusCode)", status: http.statusCode)
+        }
         if let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
             return object
         }

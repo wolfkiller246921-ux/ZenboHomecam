@@ -140,7 +140,16 @@ final class MoreService: ObservableObject {
         apiPort = port
         let client = RobotWebAPI(host: host, port: port)
         api = client
-        _ = try? await client.login(password: password)
+        // 【0.6.38】登录失败（密码错 / 429 被锁 / 连不上）就别把半残 client 留着——
+        // 以前 try? 吞掉错误，之后每个请求都 401 → 自动重登又失败，白白把 6 次输错额度烧光。
+        do {
+            let r = try await client.login(password: password)
+            if (r["ok"] as? Bool) != true {
+                api = nil; apiHost = ""; apiPort = 0
+            }
+        } catch {
+            api = nil; apiHost = ""; apiPort = 0
+        }
     }
 
     // MARK: 技能
