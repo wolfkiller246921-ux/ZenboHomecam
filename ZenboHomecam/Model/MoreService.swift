@@ -651,7 +651,7 @@ final class MoreService: ObservableObject {
             let result = try await api.get("/action", query: ["name": name])
             let ok = result["ok"] as? Bool ?? false
             let say = result["say"] as? String ?? ""
-            let msg = ok ? "动作已下发（\(name)）" : "没成功：\(say.isEmpty ? "机器人没接住" : say)"
+            let msg = ok ? (name == "stop" ? "已发送停止动作" : "动作已下发（\(name)）") : "没成功：\(say.isEmpty ? "机器人没接住" : say)"
             playgroundMessage = msg
             return msg
         } catch {

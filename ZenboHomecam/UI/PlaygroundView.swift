@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// 【0.6.34】互动页：除语音指令外的按键调用入口。
+/// 【0.6.34】互动页：除语音指令外的按键调用入口。【0.6.36】灯效收敛为固件支持项、去掉循环动作、加停止动作。
 ///
 /// 灯效 / 表情 / 动作 / 状态 / 家庭日报，全部走机器人 8765 的 HTTP 接口，
 /// 和语音调起的是同一套后端（Lights / Presence / Brain / Daily）。
@@ -37,21 +37,13 @@ struct PlaygroundView: View {
         var id: String { hex }
     }
 
+    // 【0.6.36】只列固件真正支持的 5 种（2017 固件的 LedsService 只认旧 pattern 17/18/19，
+    // 新版 SDK 的 AURA 彩虹/星空等全部回 WHEEL_LIGHT_EINVAL，点了只会闪一下）。
     private let effects: [EffectItem] = [
-        .init(fx: "breath", name: "呼吸"),
-        .init(fx: "rainbow", name: "彩虹"),
-        .init(fx: "breathrainbow", name: "彩虹呼吸"),
-        .init(fx: "comet", name: "彗星"),
-        .init(fx: "rainbowcomet", name: "彩虹彗星"),
-        .init(fx: "starry", name: "星空"),
-        .init(fx: "wave", name: "波浪"),
-        .init(fx: "strobing", name: "频闪"),
-        .init(fx: "colorcycle", name: "跑马"),
-        .init(fx: "movingflash", name: "流星"),
-        .init(fx: "flashdash", name: "闪动"),
-        .init(fx: "rainbowwave", name: "彩虹波浪"),
-        .init(fx: "glowingyoyo", name: "悠悠"),
         .init(fx: "static", name: "常亮"),
+        .init(fx: "breath", name: "呼吸"),
+        .init(fx: "blink", name: "闪烁"),
+        .init(fx: "marquee", name: "跑马"),
         .init(fx: "off", name: "关灯"),
     ]
 
@@ -84,12 +76,14 @@ struct PlaygroundView: View {
         .init(face: "DEFAULT", name: "默认"),
     ]
 
+    // 【0.6.36】去掉「晃头」：那是官方循环动作 Head_twist_1_loop(26)，停不下来。
+    // 只留会自己结束的头部动作；另配一个「停止动作」按钮兜底。
     private let actions: [ActionItem] = [
         .init(name: "nod", title: "点头"),
         .init(name: "shake_head", title: "摇头"),
+        .init(name: "shake_head_2", title: "摇头2"),
         .init(name: "head_up_1", title: "抬头"),
         .init(name: "head_down_1", title: "低头"),
-        .init(name: "head_twist", title: "晃头"),
     ]
 
     private let columns = [GridItem(.adaptive(minimum: 76), spacing: 8)]
@@ -243,7 +237,7 @@ struct PlaygroundView: View {
         } header: {
             Text("底座灯光")
         } footer: {
-            Text("点颜色=常亮显示该颜色；点效果=按当前所选左右灯播放。16 种效果与语音「换个彩虹灯」同源。")
+            Text("点颜色=常亮显示该颜色；点效果=按当前所选左右灯播放。这台机器人的灯固件只支持常亮/呼吸/闪烁/跑马/关灯（彩虹/星空等是新一代固件的，这台不认）。")
         }
     }
 
@@ -300,10 +294,31 @@ struct PlaygroundView: View {
                 }
             }
             .padding(.vertical, 2)
+
+            Button {
+                run(key: "action-stop") {
+                    await more.playgroundAction("stop")
+                }
+            } label: {
+                HStack(spacing: 8) {
+                    if busyKey == "action-stop" {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Image(systemName: "stop.circle.fill")
+                    }
+                    Text("停止动作").font(.callout.weight(.semibold))
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 10)
+                .background(Color.red.opacity(0.14), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                .foregroundStyle(.red)
+            }
+            .buttonStyle(.plain)
+            .disabled(busyKey == "action-stop")
         } header: {
             Text("动作（只放头部类）")
         } footer: {
-            Text("点头/摇头/抬头/低头/晃头，不会让机器人走动。望更「活泼」的小动作也会在小智回答的关键时刻自动出现（办完事点头、答不上摇头、问句抬头等）。")
+            Text("点头/摇头/抬头/低头，不会让机器人走动，都会自己结束。已去掉「晃头」（那是循环动作停不下来）。万一动作停不住，点红色「停止动作」。")
         }
     }
 
